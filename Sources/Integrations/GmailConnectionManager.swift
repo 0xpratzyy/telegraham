@@ -63,7 +63,7 @@ final class GmailConnectionManager: ObservableObject {
         syncProgress = nil
     }
 
-    var configuredClientId: String? { Self.resolveClientId() }
+    var configuredClientId: String? { BundledSecrets.googleClientId }
     var canAddAccount: Bool { Self.resolveCredentials() != nil }
     var isConnecting: Bool { state == .connecting }
 
@@ -83,21 +83,6 @@ final class GmailConnectionManager: ObservableObject {
             FactExtractionCoordinator.shared.triggerPass()
             startAutomaticRefresh(immediate: true)
         }
-    }
-
-    func configureAndConnect(clientId rawClientId: String) async {
-        let clientId = rawClientId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clientId.hasSuffix(".apps.googleusercontent.com") else {
-            state = .failed("Enter a Google OAuth Desktop client ID ending in .apps.googleusercontent.com")
-            return
-        }
-        do {
-            try KeychainManager.save(clientId, for: .gmailClientId)
-        } catch {
-            state = .failed(error.localizedDescription)
-            return
-        }
-        await connect()
     }
 
     /// Always opens Google's account chooser. Connecting an address already
@@ -431,15 +416,9 @@ final class GmailConnectionManager: ObservableObject {
         }
     }
 
-    private static func resolveClientId() -> String? {
-        if let bundled = BundledSecrets.googleClientId { return bundled }
-        guard let stored = try? KeychainManager.retrieve(for: .gmailClientId) else { return nil }
-        let trimmed = stored.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
+    /// Bundled OAuth client only — users never paste client IDs or tokens.
     private static func resolveCredentials() -> (clientId: String, clientSecret: String)? {
-        guard let clientId = resolveClientId(),
+        guard let clientId = BundledSecrets.googleClientId,
               let clientSecret = BundledSecrets.googleClientSecret else { return nil }
         return (clientId, clientSecret)
     }

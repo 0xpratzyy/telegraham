@@ -1663,6 +1663,9 @@ struct DashboardReplyDetail: View {
         case .gmail: return "envelope"
         case .slack: return "number"
         case .whatsapp: return "bubble.left.and.bubble.right"
+        case .x: return "xmark"
+        case .claudeCode: return "terminal"
+        case .codex: return "chevron.left.forwardslash.chevron.right"
         }
     }
 }

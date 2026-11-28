@@ -996,6 +996,15 @@ enum PidgyMigrations {
                 """)
         }
 
+        migrator.registerMigration("v41_source_conversation_archived") { db in
+            // Source-side archive flag (Claude desktop archived sessions);
+            // archived conversations drop out of every Pidgy view.
+            let columns = Set(try db.columns(in: "source_conversations").map(\.name))
+            if !columns.contains("archived") {
+                try db.execute(sql: "ALTER TABLE source_conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         return migrator
     }
 }

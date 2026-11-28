@@ -56,6 +56,10 @@ enum DeepLinkGenerator {
         switch chat.source.kind {
         case .telegram:
             return false
+        case .claudeCode, .codex:
+            // Not a URL: resume the session in Terminal.
+            guard let agent = AgentSessionKind(source: chat.source.kind) else { return false }
+            return AgentSessionLauncher.open(agent: agent, sessionID: native)
         case .slack:
             let team = chat.source.account
             // Slack's documented URI scheme opens a conversation, not an
@@ -66,6 +70,9 @@ enum DeepLinkGenerator {
                 URL(string: "slack://channel?team=\(team)&id=\(native)"),
                 URL(string: "https://app.slack.com/client/\(team)/\(native)")
             ].compactMap { $0 }
+        case .x:
+            // `native` is the dm_conversation_id; x.com resolves it to the DM thread.
+            urls = [URL(string: "https://x.com/messages/\(native)")].compactMap { $0 }
         case .gmail:
             urls = [gmailThreadURL(account: chat.source.account, threadID: native)].compactMap { $0 }
         case .whatsapp:

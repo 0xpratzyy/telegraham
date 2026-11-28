@@ -3,7 +3,7 @@
 //  Pidgy
 //
 //  Small shared pieces used by onboarding and Preferences: brand glyphs,
-//  the launch-at-login wrapper, the account avatar.
+//  the launch-at-login wrapper, the account avatar, a wrapping row.
 //
 
 import AppKit
@@ -75,5 +75,35 @@ struct AccountAvatar: View {
         let parts = source.split(whereSeparator: { $0 == " " || $0 == "@" || $0 == "." })
         let letters = parts.prefix(2).compactMap { $0.first }.map { String($0).uppercased() }
         return letters.isEmpty ? "?" : letters.joined()
+    }
+}
+
+// MARK: - Flow layout
+
+/// Wrapping row used by onboarding and the dashboard's topic chips.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 400
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0
+        for s in subviews {
+            let size = s.sizeThatFits(.unspecified)
+            if x + size.width > width, x > 0 { x = 0; y += rowH + spacing; rowH = 0 }
+            x += size.width + spacing
+            rowH = max(rowH, size.height)
+        }
+        return CGSize(width: width, height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        for s in subviews {
+            let size = s.sizeThatFits(.unspecified)
+            if x + size.width > bounds.maxX, x > bounds.minX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
+            s.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
+            x += size.width + spacing
+            rowH = max(rowH, size.height)
+        }
     }
 }

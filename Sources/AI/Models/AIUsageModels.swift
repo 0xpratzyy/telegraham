@@ -64,6 +64,8 @@ enum AIUsageProvider: String, Codable, CaseIterable {
     case claude = "Claude"
     case typeSafe = "TypeSafe"
     case chatGPT = "ChatGPT plan"
+    case claudeCode = "Claude Code"
+    case codex = "Codex"
 
     var label: String { rawValue }
 }
@@ -282,7 +284,7 @@ enum AIUsagePricingCatalog {
         guard !normalized.isEmpty else { return nil }
 
         switch provider {
-        case .chatGPT:
+        case .chatGPT, .claudeCode, .codex:
             // Plan allowances/credits aren't API token prices. Never estimate
             // a cash bill from the API-key catalog for this authentication path.
             return nil

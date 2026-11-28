@@ -46,6 +46,11 @@ enum KeychainManager {
         case slackTeamName = "com.pidgy.slack.teamName"
         case slackAuthedUserId = "com.pidgy.slack.authedUserId"
         case slackTokenExpiry = "com.pidgy.slack.tokenExpiry"
+        case xAccessToken = "com.pidgy.integrations.x.accessToken"
+        case xRefreshToken = "com.pidgy.integrations.x.refreshToken"
+        case xTokenExpiry = "com.pidgy.integrations.x.tokenExpiry"
+        case xUserId = "com.pidgy.integrations.x.userId"
+        case xUsername = "com.pidgy.integrations.x.username"
     }
 
     enum KeychainError: Error, LocalizedError {
@@ -86,7 +91,9 @@ enum KeychainManager {
         .gmailRefreshToken,
         .gmailAccounts,
         .slackAccessToken,
-        .slackRefreshToken
+        .slackRefreshToken,
+        .xAccessToken,
+        .xRefreshToken
     ]
 
     private static var storageDirOverride: URL?

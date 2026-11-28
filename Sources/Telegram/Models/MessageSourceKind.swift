@@ -6,6 +6,10 @@ enum MessageSourceKind: String, Equatable, Sendable, Codable, CaseIterable, Iden
     case gmail
     case slack
     case whatsapp
+    case x
+    /// Local coding-agent sessions read from disk (no account, no auth).
+    case claudeCode = "claude_code"
+    case codex
 
     var id: String { rawValue }
 
@@ -15,6 +19,9 @@ enum MessageSourceKind: String, Equatable, Sendable, Codable, CaseIterable, Iden
         case .gmail: return "Gmail"
         case .slack: return "Slack"
         case .whatsapp: return "WhatsApp"
+        case .x: return "X"
+        case .claudeCode: return "Claude Code"
+        case .codex: return "Codex"
         }
     }
 
@@ -24,6 +31,9 @@ enum MessageSourceKind: String, Equatable, Sendable, Codable, CaseIterable, Iden
         case .gmail: return "envelope.fill"
         case .slack: return "number"
         case .whatsapp: return "bubble.left.and.bubble.right.fill"
+        case .x: return "xmark"
+        case .claudeCode: return "terminal.fill"
+        case .codex: return "chevron.left.forwardslash.chevron.right"
         }
     }
 }

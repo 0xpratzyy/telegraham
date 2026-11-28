@@ -2,16 +2,16 @@
 //  OnboardingModel.swift
 //  Pidgy
 //
-//  Onboarding as a conversation with the pigeon, held in a floating glass
-//  panel the size of the launcher. The pigeon flies in and perches on the
-//  panel's top edge; each step is a turn — Pidgy says one line, you answer
-//  in the panel's input or by picking a chip — and previous turns collapse
-//  into a dimmed transcript above. At the end the pigeon flies to the menu
-//  bar and the panel hands off to the dashboard.
+//  Onboarding's brain. A short film (OnboardingFilmView) introduces the
+//  launcher; setup then happens on the same stage, with the launcher pill
+//  as a morphing glass hero (OnboardingHero / OnboardingCardView) and the
+//  pigeon perched on it, reacting as you go. At the end the bird flies to
+//  the menu bar and the stage fades back to the desktop.
 //
 //  This file: the step graph (`OnboardingStep` + `OnboardingRouting`, unit-
 //  tested), the state machine (`OnboardingConversationModel`), and the
-//  window controller that owns the panel + pigeon overlay windows.
+//  window controller that owns the full-screen stage, the film's cue sheet
+//  (sound + pigeon), and the pigeon's perch handoff.
 //
 
 import AppKit
@@ -39,7 +39,6 @@ enum OnboardingStep: Equatable {
     case welcome, signIn, invite, sources
     case telegramPhone, telegramCode, telegramPassword
     case intelligence, shortcut, launchAtLogin
-    case plan, byokKey
     case done
 
     var isTelegramAuth: Bool {
@@ -65,15 +64,11 @@ enum OnboardingRouting {
         (inviteGateRequired && !inviteRegistered) ? .invite : .sources
     }
 
-    static func afterLaunchAtLogin(showBillingUI: Bool, aiSetupVisited: Bool = false) -> OnboardingStep {
-        showBillingUI && !aiSetupVisited ? .plan : .done
-    }
+    static func afterLaunchAtLogin() -> OnboardingStep { .done }
 
     static func back(from step: OnboardingStep, accountConfigured: Bool, inviteGateRequired: Bool, inviteRegistered: Bool) -> OnboardingStep? {
         switch step {
         case .welcome, .done: return nil
-        case .plan: return .launchAtLogin
-        case .byokKey: return .plan
         case .signIn: return .welcome
         case .invite: return accountConfigured ? .signIn : .welcome
         case .sources:
@@ -136,7 +131,6 @@ final class OnboardingConversationModel: ObservableObject {
     @Published private(set) var signingInProvider: AccountService.Provider?
     @Published private(set) var sourceDetail: SourceDetail?
     @Published private(set) var panelBounceToken = 0
-    @Published private(set) var byokProvider: AIProviderConfig.ProviderType = .openai
     /// Sources the user has actually tapped this session — spinners only
     /// show for these, not for background reconnects.
     @Published private(set) var picked: Set<SourceKind> = []
@@ -153,8 +147,19 @@ final class OnboardingConversationModel: ObservableObject {
     var browserConnectionFinished: (() -> Void)?
     @Published private(set) var codeResendAvailableAt: Foundation.Date?
     @Published private(set) var statusText: String?
-    private var keySetupFromIntelligence = false
-    private var planSetupFromIntelligence = false
+    /// Bumps on every success worth celebrating; the stage's flock startles.
+    @Published private(set) var celebrationToken = 0
+    /// Re-checks Claude Code / Codex sign-in while the AI step is up, so a
+    /// login finished in Terminal shows up without pressing anything.
+    private var engineWatchTask: Task<Void, Never>?
+    /// A short "that worked" line the panel shows under the heading until
+    /// the step changes ("You're in. Welcome to the beta.").
+    @Published private(set) var successNote: String?
+    /// ⌘⇧T was pressed on the shortcut step: the keycaps melt into the
+    /// launcher before moving on.
+    @Published private(set) var shortcutPressed = false
+    /// "Open Pidgy" was pressed: the stage is folding away.
+    @Published private(set) var isFinishing = false
 
     var account: AccountService { AccountService.shared }
     var invites: InviteService { InviteService.shared }
@@ -185,12 +190,48 @@ final class OnboardingConversationModel: ObservableObject {
     var heading: String {
         if step == .sources {
             switch sourceDetail {
-            case .telegramQR: return "Connect Telegram"
-            case .whatsAppQR: return "Connect WhatsApp"
-            case nil: return "Where do people reach you?"
+            case .telegramQR: return "Scan with Telegram on your phone."
+            case .whatsAppQR: return "Scan with WhatsApp on your phone."
+            case nil:
+                let names = connectedSourceNames
+                guard let first = names.first else { return "Where do people reach you?" }
+                if names.count == 1 { return "\(first) is connected." }
+                return "\(ListFormatter.localizedString(byJoining: names)) are connected."
             }
         }
         return opener(for: step)
+    }
+
+    /// The quieter line under the heading.
+    var subline: String {
+        switch step {
+        case .welcome: return "Replies, tasks and answers from every chat, kept on this Mac."
+        case .signIn: return "Your invites and plan follow you. Your messages never do."
+        case .invite: return "Got a code? It’s in your invite email."
+        case .sources:
+            switch sourceDetail {
+            case .telegramQR: return "Settings › Devices › Link Desktop Device"
+            case .whatsAppQR: return "Settings › Linked devices › Link a device. Experimental."
+            case nil:
+                return connectedCount == 0
+                    ? "Read-only. Start with one, add the rest anytime."
+                    : "Add the rest now, or anytime from the menu bar."
+            }
+        case .telegramPhone: return "Include the country code. Telegram sends you a login code."
+        case .telegramCode: return "Check Telegram on another device, or your SMS."
+        case .telegramPassword: return "The cloud password you set in Telegram."
+        case .intelligence: return "Pidgy runs on the Claude Code or Codex you already use. No API keys."
+        case .shortcut: return "Press ⌘ ⇧ T together, from any app."
+        case .launchAtLogin: return "Start Pidgy with your Mac so ⌘⇧T always works."
+        case .done:
+            let names = connectedSourceNames
+            guard !names.isEmpty else { return "Add a source anytime from the menu bar. ⌘⇧T opens Pidgy anywhere." }
+            return "Pidgy is reading \(ListFormatter.localizedString(byJoining: names)). Your first brief lands in a minute."
+        }
+    }
+
+    private var connectedSourceNames: [String] {
+        SourceKind.allCases.filter { sourceState($0).isConnected }.map(\.title)
     }
     var sourceInstructions: String {
         "Choose one to start. You can add more later."
@@ -218,6 +259,18 @@ final class OnboardingConversationModel: ObservableObject {
         self.errorText = error
         self.previewSources = sources
         self.transcript = [Turn(line: opener(for: step))]
+    }
+    #endif
+
+    #if DEBUG
+    /// Launch-flag entry (PIDGY_ONBOARDING_STEP): open setup at a step with
+    /// real services, unlike `configurePreview`'s canned source states.
+    func debugJump(to step: OnboardingStep, detail: SourceDetail? = nil) {
+        self.step = step
+        self.sourceDetail = detail
+        self.errorText = nil
+        self.transcript = [Turn(line: opener(for: step))]
+        if step == .sources, detail == .whatsAppQR { whatsApp.connect() }
     }
     #endif
 
@@ -284,7 +337,14 @@ final class OnboardingConversationModel: ObservableObject {
         transcript.append(Turn(line: line))
         errorText = nil
         statusText = nil
+        successNote = nil
         inputText = ""
+    }
+
+    /// Show a success line under the heading (and keep it in the transcript).
+    private func note(_ line: String) {
+        aside(line)
+        successNote = line
     }
 
     /// Append a follow-up without closing the current turn (e.g. "Telegram's in.").
@@ -294,9 +354,14 @@ final class OnboardingConversationModel: ObservableObject {
 
     private func go(_ next: OnboardingStep, reply: String? = nil) {
         telegramAuthTask?.cancel()
+        if next != step { OnboardingSound.shared.play(.swish) }
         withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.3)) {
             step = next
-            if next == .shortcut { keyShortcutAcknowledged = false }
+            if next == .intelligence { watchEngines() } else { engineWatchTask?.cancel() }
+            if next == .shortcut {
+                keyShortcutAcknowledged = false
+                shortcutPressed = false
+            }
             sourceDetail = nil
             say(opener(for: next), replyingWith: reply)
         }
@@ -305,19 +370,32 @@ final class OnboardingConversationModel: ObservableObject {
     private func opener(for step: OnboardingStep) -> String {
         switch step {
         case .welcome: return "A little clarity for every chat."
-        case .signIn: return "Sign in to Pidgy"
-        case .invite: return "This beta is invite-only. Got a code?"
+        case .signIn: return "Sign in to Pidgy."
+        case .invite: return "This beta is invite-only."
         case .sources: return "Where do people reach you?"
-        case .telegramPhone: return "Your Telegram number, with the country code."
+        case .telegramPhone: return "What’s your Telegram number?"
         case .telegramCode: return "Telegram just sent you a code."
         case .telegramPassword: return "And your two-step password."
-        case .intelligence: return "Choose how Pidgy thinks."
+        case .intelligence: return "Which AI should Pidgy use?"
         case .shortcut: return "One shortcut. Every conversation."
         case .launchAtLogin: return "Ready when you are."
-        case .plan: return "How should the AI run?"
-        case .byokKey: return "Add your AI key"
         case .done: return "You’re all set."
         }
+    }
+
+    // MARK: - Feedback
+
+    /// Something worked: the pigeon hops, a chime, the flock startles.
+    private func celebrate() {
+        pigeon.hop()
+        OnboardingSound.shared.play(.chime)
+        celebrationToken += 1
+    }
+
+    /// Something didn't: head shake and a soft knock.
+    private func reject() {
+        pigeon.shake()
+        OnboardingSound.shared.play(.error)
     }
 
     // MARK: - Actions
@@ -341,8 +419,6 @@ final class OnboardingConversationModel: ObservableObject {
         case .telegramPassword: Task { await submitPassword() }
         case .shortcut: skipShortcut()
         case .launchAtLogin: setLaunchAtLogin(false)
-        case .plan: choosePlan(.bundled)
-        case .byokKey: verifyKey()
         case .done: finish()
         }
     }
@@ -350,14 +426,6 @@ final class OnboardingConversationModel: ObservableObject {
     func back() {
         guard !isBusy else { return }
         telegramAuthTask?.cancel()
-        if step == .byokKey && keySetupFromIntelligence {
-            go(.intelligence)
-            return
-        }
-        if step == .plan && planSetupFromIntelligence {
-            go(.intelligence)
-            return
-        }
         guard let prev = OnboardingRouting.back(
             from: step,
             accountConfigured: AccountService.isConfigured,
@@ -373,6 +441,7 @@ final class OnboardingConversationModel: ObservableObject {
             sourceDetail = nil
             errorText = nil
             statusText = nil
+            successNote = nil
             inputText = ""
         }
     }
@@ -400,19 +469,19 @@ final class OnboardingConversationModel: ObservableObject {
             do {
                 try await account.signIn(with: provider)
                 let name = account.profile?.displayName?.split(separator: " ").first.map(String.init)
-                aside(name.map { "Hey \($0)." } ?? "Hey.")
-                pigeon.hop()
+                note(name.map { "Hey \($0). You’re signed in." } ?? "You’re signed in.")
+                celebrate()
                 try? await Task.sleep(for: .milliseconds(900))
                 go(OnboardingRouting.afterSignIn(inviteGateRequired: InviteService.gateRequired, inviteRegistered: invites.isRegistered),
                    reply: account.profile?.email ?? provider.title)
             } catch let error as AccountService.SignInError {
                 if error != .cancelled {
                     errorText = error.errorDescription
-                    pigeon.shake()
+                    reject()
                 }
             } catch {
                 errorText = error.localizedDescription
-                pigeon.shake()
+                reject()
             }
         }
     }
@@ -442,16 +511,16 @@ final class OnboardingConversationModel: ObservableObject {
             defer { isBusy = false }
             do {
                 try await invites.redeem(code: code)
-                pigeon.hop()
-                aside(invites.codes.isEmpty ? "You're in." : "You're in. I minted \(invites.codes.count) codes for you to hand out.")
+                celebrate()
+                note("You’re in. Welcome to the beta.")
                 try? await Task.sleep(for: .milliseconds(900))
                 go(.sources, reply: code)
             } catch let error as InviteService.RedeemError {
                 errorText = error.errorDescription
-                pigeon.shake()
+                reject()
             } catch {
                 errorText = InviteService.RedeemError.network.errorDescription
-                pigeon.shake()
+                reject()
             }
         }
     }
@@ -470,6 +539,7 @@ final class OnboardingConversationModel: ObservableObject {
         }
         errorText = nil
         picked.insert(kind)
+        OnboardingSound.shared.play(.pop)
         switch kind {
         case .telegram:
             if case .connected = sourceState(.telegram) { return }
@@ -530,25 +600,42 @@ final class OnboardingConversationModel: ObservableObject {
     }
 
     func continueFromIntelligence() {
-        guard step == .intelligence, !isBusy, !ChatGPTService.shared.isBusy else { return }
-        go(.shortcut, reply: aiService.isConfigured ? "AI connected" : "I'll choose later")
-    }
-
-    func beginKeySetup() {
         guard step == .intelligence, !isBusy else { return }
-        keySetupFromIntelligence = true
-        go(.byokKey)
+        let reply = aiService.selectedAgent.map { "\($0.displayName) connected" } ?? "I'll choose later"
+        go(.shortcut, reply: aiService.isConfigured ? reply : "I'll choose later")
     }
 
-    func exploreAIPlans() {
+    /// One tap on an engine tile: use it if it's signed in, otherwise open
+    /// Terminal on its sign-in command (or its install page).
+    func chooseEngine(_ kind: LocalAgentKind) {
         guard step == .intelligence, !isBusy else { return }
-        planSetupFromIntelligence = true
-        go(.plan)
+        errorText = nil
+        pigeon.glance()
+        guard let status = aiService.engineStatuses[kind] else {
+            Task { await aiService.refreshEngineStatus() }
+            return
+        }
+        if status.isReady {
+            aiService.configure(type: kind.providerType)
+            celebrate()
+            note("\(kind.displayName) is connected. Pidgy uses your existing plan.")
+        } else if status.isInstalled {
+            LocalAgentTerminal.run(kind.loginCommand)
+            note("Finish signing in in Terminal. Pidgy will notice.")
+        } else {
+            NSWorkspace.shared.open(kind.installURL)
+            note("Install \(kind.displayName), sign in, then come back.")
+        }
     }
 
-    func skipPlan() {
-        guard step == .plan, !isBusy else { return }
-        go(planSetupFromIntelligence ? .intelligence : .done)
+    private func watchEngines() {
+        engineWatchTask?.cancel()
+        engineWatchTask = Task { @MainActor [weak self] in
+            while let self, self.step == .intelligence, !Task.isCancelled {
+                await self.aiService.refreshEngineStatus()
+                try? await Task.sleep(for: .seconds(4))
+            }
+        }
     }
 
     func usePhoneInstead() {
@@ -563,10 +650,18 @@ final class OnboardingConversationModel: ObservableObject {
         keyShortcutAcknowledged = true
         panelBounceToken += 1
         pigeon.hop()
+        OnboardingSound.shared.play(.keycap)
+        celebrationToken += 1
         NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-        aside("Nice. That's your door.")
+        note("Nice. That’s your door to Pidgy.")
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1000))
+            // The keys stay down a beat, then melt into the launcher.
+            try? await Task.sleep(for: .milliseconds(600))
+            guard step == .shortcut else { return }
+            withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85)) {
+                shortcutPressed = true
+            }
+            try? await Task.sleep(for: .milliseconds(1300))
             guard step == .shortcut else { return }
             go(.launchAtLogin, reply: "⌘⇧T")
         }
@@ -583,68 +678,31 @@ final class OnboardingConversationModel: ObservableObject {
                 try LaunchAtLogin.set(enabled: true)
             } catch {
                 errorText = "macOS declined that — you can turn it on later in Preferences."
-                pigeon.shake()
+                reject()
                 return
             }
         }
-        go(OnboardingRouting.afterLaunchAtLogin(showBillingUI: BillingGate.showBillingUI, aiSetupVisited: true), reply: enabled ? "Yes" : "Not now")
-    }
-
-    // Plan
-    func choosePlan(_ plan: PidgyPlan) {
-        EntitlementStore.shared.startTrial(plan: plan)
-        if plan == .byok {
-            keySetupFromIntelligence = planSetupFromIntelligence
-            go(.byokKey, reply: plan.title)
-        } else {
-            go(planSetupFromIntelligence ? .shortcut : .done, reply: plan.title)
-        }
-    }
-
-    func setByokProvider(_ provider: AIProviderConfig.ProviderType) {
-        guard !isBusy else { return }
-        inputText = ""
-        byokProvider = provider
-        errorText = nil
-    }
-
-    func verifyKey() {
-        let key = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, !isBusy else { return }
-        isBusy = true
-        errorText = nil
-        let selectedProvider = byokProvider
-        let candidate: AIProvider = selectedProvider == .claude
-            ? ClaudeProvider(apiKey: key) : OpenAIProvider(apiKey: key)
-        Task { @MainActor in
-            defer { isBusy = false }
-            let ok = (try? await candidate.testConnection()) ?? false
-            if ok {
-                aiService.configure(type: selectedProvider, apiKey: key)
-                pigeon.hop()
-                go(keySetupFromIntelligence ? .shortcut : .done, reply: "\(byokProvider.rawValue) key added")
-            } else {
-                errorText = "Couldn't verify that key. Double-check and try again."
-                pigeon.shake()
-            }
-        }
-    }
-
-    func skipKey() {
-        guard !isBusy else { return }
-        go(keySetupFromIntelligence ? .intelligence : .done, reply: "I'll add it later")
+        go(OnboardingRouting.afterLaunchAtLogin(), reply: enabled ? "Yes" : "Not now")
     }
 
     // Done
     var flyOutRequested: (() -> Void)?
 
+    /// How long the finale plays before setup closes: the panel folds into
+    /// its light, the bird flies into the menu bar, the night lifts.
+    static let finaleDuration: Double = 3.1
+
     func finish() {
         guard step == .done, !didFinish else { return }
         didFinish = true
+        OnboardingSound.shared.play(.finale)
+        withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.9)) {
+            isFinishing = true
+        }
         flyOutRequested?()
         completionTask = Task { @MainActor in
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                do { try await Task.sleep(for: .milliseconds(1400)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(Int(Self.finaleDuration * 1000))) } catch { return }
             }
             guard !Task.isCancelled else { return }
             onFinished()
@@ -740,7 +798,7 @@ final class OnboardingConversationModel: ObservableObject {
             .sink { [weak self] state in
                 guard let self, case .connected = state, self.sourceDetail == .whatsAppQR else { return }
                 self.closeSourceDetail()
-                self.pigeon.hop()
+                self.celebrate()
                 self.aside("WhatsApp's in.")
             }
             .store(in: &cancellables)
@@ -748,7 +806,7 @@ final class OnboardingConversationModel: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] state in
                 guard let self, case .connected(let ws) = state, self.step == .sources else { return }
-                self.pigeon.hop()
+                self.celebrate()
                 self.aside("Slack's in — \(ws).")
             }
             .store(in: &cancellables)
@@ -757,7 +815,7 @@ final class OnboardingConversationModel: ObservableObject {
             .scan((0, 0)) { ($0.1, $1.count) }
             .sink { [weak self] prev, now in
                 guard let self, now > prev, self.step == .sources else { return }
-                self.pigeon.hop()
+                self.celebrate()
                 self.aside("Gmail's in.")
             }
             .store(in: &cancellables)
@@ -786,11 +844,11 @@ final class OnboardingConversationModel: ObservableObject {
             guard lastTelegramState != .ready else { return }
             if step.isTelegramAuth {
                 go(.sources, reply: "Linked")
-                pigeon.hop()
+                celebrate()
                 aside("Telegram's in.")
             } else if step == .sources {
                 if isTelegramQRActive { closeSourceDetail() }
-                pigeon.hop()
+                celebrate()
                 aside("Telegram's in.")
             }
         default:
@@ -811,7 +869,7 @@ final class OnboardingConversationModel: ObservableObject {
             transcript[transcript.count - 1].reply = trimmed
         } catch {
             errorText = Self.friendly(error)
-            pigeon.shake()
+            reject()
         }
     }
 
@@ -827,7 +885,7 @@ final class OnboardingConversationModel: ObservableObject {
             transcript[transcript.count - 1].reply = "•••••"
         } catch {
             errorText = Self.friendly(error)
-            pigeon.shake()
+            reject()
         }
     }
 
@@ -859,7 +917,7 @@ final class OnboardingConversationModel: ObservableObject {
             transcript[transcript.count - 1].reply = "••••••••"
         } catch {
             errorText = Self.friendly(error)
-            pigeon.shake()
+            reject()
         }
     }
 
@@ -896,7 +954,7 @@ final class OnboardingConversationModel: ObservableObject {
 // MARK: - Window
 
 /// Full-screen, borderless. Takes keyboard focus (the invite / phone / code
-/// fields need it). Opaque during the film (backdrop), transparent after.
+/// fields need it).
 private final class OnboardingStageWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -913,13 +971,16 @@ final class OnboardingWindowController {
     private var window: NSWindow?
     private var model: OnboardingConversationModel?
     private var choreography: Task<Void, Never>?
+    private var finaleTask: Task<Void, Never>?
     private var resignObserver: NSObjectProtocol?
     private let pigeon = PigeonActor()
-    private let scene = OnboardingSceneState()
+    private let stage = OnboardingStage()
     private var layout: OnboardingLayout?
 
     var isActive: Bool { window?.isVisible == true }
     var hasSession: Bool { window != nil }
+
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     @discardableResult
     func resumeIfNeeded() -> Bool {
@@ -944,6 +1005,7 @@ final class OnboardingWindowController {
         if let window {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            pigeon.resumeIdle()
             return
         }
         guard let telegramService, let aiService else { return }
@@ -964,6 +1026,7 @@ final class OnboardingWindowController {
         let menuBar = menuBarAnchor().map { CGPoint(x: $0.midX - frame.minX, y: frame.maxY - $0.midY) }
         let layout = OnboardingLayout(size: frame.size, menuBarPoint: menuBar)
         self.layout = layout
+        stage.light.place(at: layout.center.x)
 
         let window = OnboardingStageWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .darkAqua)
@@ -975,16 +1038,18 @@ final class OnboardingWindowController {
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         window.isMovable = false
         window.contentView = NSHostingView(rootView: OnboardingRootView(
+            stage: stage,
             model: model,
-            scene: scene,
+            pigeon: pigeon,
             layout: layout,
             onSkip: { [weak self] in self?.endFilm() },
             onDismiss: { [weak self] in self?.hide() }
-        ).environmentObject(aiService))
+        )
+        .environmentObject(aiService))
         window.setFrame(frame, display: true)
         self.window = window
 
-        // Switching to another app (⌘-tab, Dock) steps out too. Progress is
+        // Switching to another app (⌘-tab, Dock) steps out. Progress is
         // kept; the menu bar item or the launcher's handoff brings it back.
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification, object: window, queue: .main
@@ -993,63 +1058,338 @@ final class OnboardingWindowController {
                 // Ignore a queued resign event if the OAuth callback has
                 // already brought this window back to the front.
                 guard self?.window?.isKeyWindow != true else { return }
-                guard self?.model?.isBusy != true else { return }
+                guard self?.model?.isBusy != true, self?.model?.isFinishing != true else { return }
                 self?.hide()
             }
         }
 
-        model.flyOutRequested = { [weak self] in self?.revealDesktop() }
+        model.flyOutRequested = { [weak self] in self?.finale() }
 
+        OnboardingSound.shared.preload()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            scene.phase = .cards
+        if reduceMotion {
+            settleIntoSetup()
             return
         }
-
-        scene.filmStart = Date()
         choreography = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(OnboardingFilmView.duration)) }
-            catch { return }
-            guard !Task.isCancelled else { return }
-            self?.endFilm()
+            await self?.playFilm()
         }
+    }
+
+    // MARK: Film
+
+    /// The film's cue sheet: every beat is a state change (animated by
+    /// SwiftUI) plus its sound, against one clock.
+    private func playFilm() async {
+        guard let layout else { return }
+        let start = Date()
+        let sound = OnboardingSound.shared
+        let film = stage.film
+        let pill = stage.pill
+        let panel = stage.panel
+        let light = stage.light
+
+        func at(_ t: Double) async -> Bool {
+            let remaining = t - Date().timeIntervalSince(start)
+            if remaining > 0 {
+                do { try await Task.sleep(for: .milliseconds(Int(remaining * 1000))) } catch { return false }
+            }
+            return !Task.isCancelled
+        }
+
+        // Night falls.
+        withAnimation(.timingCurve(0, 0, 0.58, 1, duration: 0.6)) { stage.night = 1 }
+        sound.play(.whoosh, volume: 0.8)
+        guard await at(0.3) else { return }
+        withAnimation(.linear(duration: 0.3)) { stage.chrome = 1 }
+
+        // The flock writes the wordmark; Pidgy lands as the dot of the i.
+        guard await at(0.6) else { return }
+        film.flockStart = Date()
+        let wordmark = Wordmark.geometry(size: Wordmark.size(for: layout.size), centerX: layout.center.x,
+                                         baseline: layout.wordmarkBaseline)
+        let tittle = wordmark.tittle
+        Task { @MainActor [pigeon] in
+            await pigeon.arriveOnWordmark(from: CGPoint(x: tittle.x - 150, y: tittle.y - 60), to: tittle,
+                                          size: 38, duration: 0.92)
+        }
+        guard await at(1.62) else { return }
+        sound.play(.pop, volume: 0.35)
+        withAnimation(.timingCurve(0.16, 1, 0.3, 1, duration: 0.5)) { film.wordmarkShown = true }
+        guard await at(1.72) else { return }
+        sound.play(.chime, volume: 0.55)
+        guard await at(1.92) else { return }
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { film.taglineShown = true }
+
+        // A line of light draws itself under the tagline.
+        guard await at(2.12) else { return }
+        let hairline = VoiceType.width(OnboardingWordmarkView.tagline, size: 24, weight: 400) / 2 + 14
+        panel.bottom = layout.hairlineY
+        panel.height = 0.6
+        panel.minX = layout.center.x
+        panel.maxX = layout.center.x
+        panel.opacity = 1
+        light.place(at: layout.center.x)
+        withAnimation(.timingCurve(0, 0, 0.58, 1, duration: 0.6)) {
+            panel.minX = layout.center.x - hairline
+            panel.maxX = layout.center.x + hairline
+        }
+        sound.play(.whoosh, volume: 0.35)
+
+        // Lift-off: the type leaves, the line rises and widens, the glass
+        // grows up out of it, and Pidgy comes down onto it.
+        guard await at(4.12) else { return }
+        withAnimation(.timingCurve(0.42, 0, 1, 1, duration: 0.45)) { film.wordmarkGone = true }
+        sound.play(.flutter, volume: 0.8)
+        let apex = CGPoint(x: layout.perch.x + 14, y: layout.panelTop - 30)
+        Task { @MainActor [pigeon] in
+            await pigeon.liftToPerch(layout.perch, apex: apex, rise: 1.2, descend: 0.26)
+        }
+        guard await at(4.57) else { return }
+        film.flockStart = nil
+        withAnimation(.timingCurve(0, 0, 0.58, 1, duration: 0.35)) {
+            panel.bottom = layout.panelBottom
+            panel.minX = layout.columnX
+            panel.maxX = layout.columnMaxX
+        }
+        guard await at(4.92) else { return }
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.9)) { panel.height = layout.panelHeight }
+        guard await at(5.22) else { return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { film.pillShown = true }
+        guard await at(5.26) else { return }
+        speak([.init(text: FilmScript.intro, size: 34)], id: 0)
+        guard await at(5.6) else { return }
+        sound.play(.pop, volume: 0.6)
+
+        // Three questions, each typed, thought about and answered.
+        var t = 5.26 + VoiceWords.duration(of: [.init(text: FilmScript.intro, size: 34)], sub: false) + 0.06
+        for (index, vignette) in FilmScript.vignettes.enumerated() {
+            if index > 0 {
+                withAnimation(.timingCurve(0.3, 0, 0.2, 1, duration: 0.18)) {
+                    film.cards = nil
+                    film.cardsRevealed = 0
+                }
+                withAnimation(.easeOut(duration: 0.18)) {
+                    pill.typed = ""
+                    pill.answered = false
+                }
+                pill.caret = true
+                t += 0.35
+            }
+            pigeon.look(-6)
+            let characters = Array(vignette.query)
+            var nextTick = t
+            for k in 1...characters.count {
+                let when = t + Double(k - 1) / FilmScript.typingRate
+                guard await at(when) else { return }
+                pill.typed = String(characters.prefix(k))
+                light.listen(at: launcherCaretX(pill.typed, layout))
+                if when >= nextTick {
+                    sound.play(.tick, volume: 0.7)
+                    nextTick += 0.115
+                }
+            }
+            let returnAt = t + Double(characters.count - 1) / FilmScript.typingRate + 0.2
+            guard await at(returnAt) else { return }
+            sound.play(.keycap, volume: 0.8)
+            withAnimation(.spring(response: 0.2, dampingFraction: 0.65)) { pill.pressed = true }
+            pill.caret = false
+            withAnimation(.timingCurve(0.4, 0, 1, 1, duration: 0.18)) { film.voice = nil }
+            light.think()
+            guard await at(returnAt + 0.1) else { return }
+            withAnimation(.spring(response: 0.2, dampingFraction: 0.65)) { pill.pressed = false }
+
+            let answerAt = returnAt + 0.46
+            guard await at(answerAt) else { return }
+            light.land()
+            sound.play(.chime, volume: 0.35)
+            pigeon.nod()
+            pigeon.look(0)
+            withAnimation(.easeOut(duration: 0.25)) { pill.answered = true }
+            speak(vignette.answer.enumerated().map { .init(text: $1, size: 34, opacity: $0 == 0 ? 0.96 : 0.7) },
+                  id: index + 1, after: 0.1)
+            film.cards = vignette.cards
+            for i in 0..<3 {
+                guard await at(answerAt + 0.28 + 0.16 * Double(i)) else { return }
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { film.cardsRevealed = i + 1 }
+                sound.play(.pop, volume: Float(0.55 - 0.1 * Double(i)))
+            }
+            t = answerAt + 0.28 + 0.32 + 0.35 + 2.0
+        }
+        guard await at(t) else { return }
+        endFilm()
+    }
+
+    /// Put a line in the panel and sweep the light under it.
+    private func speak(_ lines: [VoiceWords.Line], id: Int, after delay: Double = 0) {
+        guard let layout, let first = lines.first else { return }
+        stage.film.voice = FilmState.Voice(id: id, lines: lines)
+        let start = layout.columnX + 36
+        let width = min(layout.columnWidth - 72, VoiceType.width(first.text, size: first.size))
+        let words = first.text.split(separator: " ").count
+        stage.light.speak(from: start, to: start + width,
+                          duration: Double(max(0, words - 1)) * VoiceWords.stagger + VoiceWords.wordDuration,
+                          delay: delay)
+    }
+
+    /// The caret in the film's launcher, for the light to follow.
+    private func launcherCaretX(_ typed: String, _ layout: OnboardingLayout) -> CGFloat {
+        let font = NSFont(name: "Inter-Regular", size: 20) ?? .systemFont(ofSize: 20)
+        let width = NSAttributedString(string: typed, attributes: [.font: font]).size().width
+        return min(layout.columnMaxX - 90, layout.columnX + LauncherPillContent.textInset + width)
     }
 
     /// Step out without losing progress. If the film is still running it
     /// ends here — nobody wants to rewatch it.
     func hide() {
         guard let window, window.isVisible else { return }
-        if scene.phase == .film { endFilm() }
+        if stage.phase == .film { endFilm() }
         pigeon.stopAnimations()
         window.orderOut(nil)
     }
 
-    /// Film → steps: the stage stays lit, the demo clears, the bird goes
-    /// back to the parapet to watch you set up.
+    /// Film → setup. Whatever was mid-air settles: the night, the panel
+    /// and the bird. If the launcher was on screen, setup's first tile
+    /// starts in its shape.
     private func endFilm() {
-        guard scene.phase == .film else { return }
+        guard stage.phase == .film, let layout else { return }
         choreography?.cancel()
         choreography = nil
-        scene.filmEnded = true
-        withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.25)) {
-            scene.phase = .cards
+        let film = stage.film
+        let panel = stage.panel
+        let handoff = film.pillShown
+
+        withAnimation(.easeOut(duration: 0.3)) {
+            stage.night = 1
+            stage.chrome = 1
+        }
+        film.flockStart = nil
+        withAnimation(.timingCurve(0.42, 0, 1, 1, duration: 0.3)) {
+            film.wordmarkGone = true
+        }
+        withAnimation(.timingCurve(0.4, 0, 1, 1, duration: 0.18)) {
+            film.voice = nil
+            film.cards = nil
+            film.cardsRevealed = 0
+        }
+        stage.pill.typed = ""
+        stage.pill.answered = false
+        stage.pill.caret = false
+
+        if panel.opacity < 0.5 {
+            // The panel never formed: start it as a line where it will sit.
+            panel.bottom = layout.panelBottom
+            panel.height = 0.6
+            panel.minX = layout.center.x - 140
+            panel.maxX = layout.center.x + 140
+            panel.opacity = 1
+            stage.light.place(at: layout.center.x)
+        }
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.9)) {
+            panel.minX = layout.columnX
+            panel.maxX = layout.columnMaxX
+            panel.bottom = layout.panelBottom
+            panel.height = layout.panelHeight
+        }
+        stage.light.rest()
+        if !pigeon.hasLanded {
+            Task { @MainActor [pigeon] in
+                await pigeon.flyIn(from: CGPoint(x: -90, y: layout.size.height * 0.3), to: layout.perch, reduceMotion: false)
+            }
+        }
+        stage.handoff = handoff
+        // Let the film's voice and answers leave before setup takes over.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(handoff ? 200 : 120))
+            guard let self, self.stage.phase == .film else { return }
+            self.stage.phase = .setup
         }
     }
 
-    /// Done: the light comes back — the stage fades to the real desktop as
-    /// the bird heads for the menu bar.
-    private func revealDesktop() {
-        withAnimation(.easeInOut(duration: 1.4)) {
-            scene.backdropOpacity = 0
+    /// Reduce Motion: no film, setup straight away.
+    private func settleIntoSetup() {
+        guard let layout else { return }
+        stage.night = 1
+        stage.chrome = 1
+        let panel = stage.panel
+        panel.minX = layout.columnX
+        panel.maxX = layout.columnMaxX
+        panel.bottom = layout.panelBottom
+        panel.height = layout.panelHeight
+        panel.opacity = 1
+        stage.light.place(at: layout.center.x)
+        stage.phase = .setup
+        Task { @MainActor [pigeon] in
+            await pigeon.flyIn(from: layout.perch, to: layout.perch, reduceMotion: true)
         }
     }
+
+    // MARK: Done
+
+    /// "Open Pidgy": the glass folds into its light, the light gathers
+    /// under Pidgy, the bird flies into the menu bar and the night lifts.
+    private func finale() {
+        guard let layout else { return }
+        let panel = stage.panel
+        let light = stage.light
+        if reduceMotion {
+            withAnimation(.easeOut(duration: 0.4)) {
+                stage.night = 0
+                stage.chrome = 0
+                panel.opacity = 0
+            }
+            Task { @MainActor [pigeon] in await pigeon.flyOut(to: layout.menuBarPoint, reduceMotion: true) }
+            return
+        }
+        finaleTask = Task { @MainActor [weak self, pigeon] in
+            guard let self else { return }
+            func wait(_ seconds: Double) async -> Bool {
+                do { try await Task.sleep(for: .milliseconds(Int(seconds * 1000))) } catch { return false }
+                return true
+            }
+            withAnimation(.easeOut(duration: 0.25)) { self.stage.chrome = 0 }
+            guard await wait(0.45) else { return }
+            OnboardingSound.shared.play(.swish, volume: 0.5)
+            withAnimation(.timingCurve(0.45, 0, 0.2, 1, duration: 0.6)) { panel.height = 0.6 }
+            light.gather(at: layout.perch.x)
+            guard await wait(0.4) else { return }
+            withAnimation(.timingCurve(0.3, 0, 0.7, 1, duration: 0.55)) {
+                panel.minX = layout.perch.x - 66
+                panel.maxX = layout.perch.x + 66
+            }
+            light.narrow(to: 66, duration: 0.55)
+            guard await wait(0.2) else { return }
+            light.flare(1.8, duration: 0.35)
+            guard await wait(0.33) else { return }
+            let flight = Task { @MainActor in await pigeon.flyOut(to: layout.menuBarPoint, reduceMotion: false) }
+            guard await wait(0.22) else { return }
+            light.flare(0, duration: 0.25)
+            withAnimation(.linear(duration: 0.22)) { panel.opacity = 0 }
+            guard await wait(0.9) else { return }
+            OnboardingSound.shared.play(.chime, volume: 0.55)
+            guard await wait(0.15) else { return }
+            withAnimation(.timingCurve(0, 0, 0.58, 1, duration: 0.45)) { self.stage.night = 0 }
+            _ = await flight.value
+        }
+    }
+
+    #if DEBUG
+    /// PIDGY_ONBOARDING_STEP: skip the film and open setup at a step.
+    func debugStart(at step: OnboardingStep, detail: OnboardingConversationModel.SourceDetail? = nil) {
+        show()
+        endFilm()
+        model?.debugJump(to: step, detail: detail)
+    }
+    #endif
 
     func close(markCompleted: Bool) {
         choreography?.cancel()
+        finaleTask?.cancel()
         model?.cancelPendingOperations()
-        pigeon.stopAnimations()
+        pigeon.stopAll()
+        stage.light.cancel()
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
         window?.orderOut(nil)

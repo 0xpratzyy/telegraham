@@ -5,16 +5,17 @@ vulnerability, use the repository's private vulnerability-reporting feature
 when enabled, or contact the maintainer through their GitHub profile to request
 a private channel before sending details.
 
-Pidgy stores imported messages on this Mac. When an AI provider is enabled,
-the context needed for that feature is sent to that provider. The README lists
-network destinations. Local-first storage does not mean AI inference is offline.
+Pidgy stores imported messages on this Mac. AI runs through the user's own
+Claude Code or Codex CLI: the context needed for a feature is passed to that
+CLI, which sends it to Anthropic or OpenAI under the user's own sign-in. Pidgy
+stores no AI credential. The README lists network destinations. Local-first
+storage does not mean AI inference is offline.
 
-ChatGPT plan access is optional. Pidgy uses the documented public-client OAuth
-flow, validates the signed ID token, and keeps tokens in the macOS Keychain in
-Release builds. Debug/test credential files use owner-only permissions.
-Background fact extraction on this provider is off until explicitly enabled.
-Sign-out attempts remote session revocation and clears local tokens; if remote
-revocation fails, Pidgy directs users to disconnect the app in ChatGPT settings.
+Agent calls run headless in an empty scratch directory with built-in tools,
+hooks, MCP servers and project instructions disabled, and with API-key
+environment variables removed. Agent output is treated as untrusted text.
+Reading Claude Code / Codex session history is opt-in per agent; only user
+prompts and the agent's final replies are read, never tool output.
 
 Local config files, caches, databases, evaluation snapshots, and distribution
 artifacts must stay outside public source archives. `scripts/prepare_open_source.py`

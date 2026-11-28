@@ -3,7 +3,7 @@ import XCTest
 
 /// Manual diagnostic — runs the REAL query planner against live queries
 /// and prints its raw plan, so routing/merge gates can be debugged with
-/// ground truth instead of guesses. Gated; costs a few cents.
+/// ground truth instead of guesses. Gated; runs on the local Claude Code subscription.
 ///   TEST_RUNNER_PIDGY_PLANNER_DIAG=1 xcodebuild ... \
 ///     -only-testing:PidgyTests/PlannerDiagnosticTests test
 final class PlannerDiagnosticTests: XCTestCase {
@@ -11,10 +11,10 @@ final class PlannerDiagnosticTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["PIDGY_PLANNER_DIAG"] == "1" else {
             throw XCTSkip("Manual diagnostic — run with PIDGY_PLANNER_DIAG=1")
         }
-        guard let key = BundledSecrets.openAIApiKey, !key.isEmpty else {
-            throw XCTSkip("No bundled OpenAI key in this build")
+        guard let binary = await LocalAgentLocator.locate(.claudeCode) else {
+            throw XCTSkip("Claude Code isn't installed on this Mac")
         }
-        let provider = OpenAIProvider(apiKey: key)
+        let provider = LocalAgentProvider(agent: .claudeCode, binary: binary, fastModel: "haiku")
         let interpreter = QueryInterpreter()
 
         for query in [

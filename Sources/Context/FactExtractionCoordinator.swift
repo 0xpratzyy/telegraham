@@ -64,13 +64,10 @@ enum FactExtractionProviderFailure: Equatable, Sendable {
 /// Pure scheduling policy, split out so request pressure and retry timing stay
 /// regression-testable without launching the whole coordinator.
 enum FactExtractionRuntimePolicy {
-    static func maxConcurrentChats(isManagedAI: Bool) -> Int {
-        // The managed Vertex quota is shared. Live Slack verification showed
-        // even two simultaneous extraction calls repeatedly split into one
-        // timeout plus one 429/success. Keep managed extraction single-flight;
-        // BYOK retains the old throughput because its quota belongs to the user.
-        isManagedAI ? 1 : 10
-    }
+    /// Extraction runs on the user's own Claude/Codex subscription, which
+    /// they also code with. Match LocalAgentGate's background limit so the
+    /// crawl never queues more work than the engine will run at once.
+    static let maxConcurrentChats = 2
 
     static func retryDelay(
         consecutiveFailedPasses: Int,
@@ -158,7 +155,9 @@ enum FactExtractionCandidateOrder {
         case .gmail: return 0
         case .slack: return 1
         case .whatsapp: return 2
-        case .telegram: return 3
+        case .claudeCode, .codex: return 3
+        case .telegram: return 4
+        case .x: return 5
         }
     }
 }
@@ -355,7 +354,6 @@ final class FactExtractionCoordinator: ObservableObject {
 
     private func runPass(bypassProviderCooldown: Bool = false) async {
         guard ContextLayer.enabled, !stopped, !isRunning, let telegramService, let aiService else { return }
-        guard aiService.allowsBackgroundExtraction else { return }
         if !bypassProviderCooldown,
            let retryAt = nextProviderRetryAt,
            retryAt > Date() {
@@ -538,12 +536,8 @@ final class FactExtractionCoordinator: ObservableObject {
         // no cross-chat state). Five chats in flight overlap their AI calls,
         // which is where all the time goes; the @MainActor hops between
         // awaits are negligible. Newest-active chats still start first.
-        // Keep BYOK throughput high, but bound Pidgy's shared managed quota so
-        // one account cannot fan a brief provider slowdown across ten chats.
         // TDLib bootstrap fetches remain capped independently.
-        let maxConcurrentChats = FactExtractionRuntimePolicy.maxConcurrentChats(
-            isManagedAI: aiService.isUsingManagedAIService
-        )
+        let maxConcurrentChats = FactExtractionRuntimePolicy.maxConcurrentChats
         var chatIterator = eligibleOrdered.makeIterator()
         let sourceUsers = Dictionary(uniqueKeysWithValues: SourceRegistry.shared.sources.compactMap { source in
             source.currentUser.map { (source.sourceID, $0) }

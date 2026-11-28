@@ -129,6 +129,11 @@ final class PanelManager {
         show()
     }
 
+    /// Put the launcher away (setup is taking the screen).
+    func hide() {
+        launcherWindow?.orderOut(nil)
+    }
+
     func showForDebugTesting() {
         show()
     }

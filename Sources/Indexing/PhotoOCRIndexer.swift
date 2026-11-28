@@ -48,8 +48,7 @@ final class OCRWorkTracker: @unchecked Sendable {
     }
 }
 
-/// On-device OCR over cached photo messages (Apple Vision). Optional TypeSafe
-/// classification and a text-provider sentence add metered network calls.
+/// On-device OCR over cached photo messages (Apple Vision). No network calls.
 /// Recognized text is appended to the message's text_content as
 /// "[photo text: …]", so fact extraction, FTS search, and evidence rows all
 /// see what was in the screenshot (payment confirmations, invoices, tickets)
@@ -109,11 +108,7 @@ final class PhotoOCRIndexer {
                 guard !Task.isCancelled, !stopped else { break }
                 let text = Self.recognizeText(at: URL(fileURLWithPath: path))
                 guard !Task.isCancelled, !stopped else { break }
-                let summary: String?
-                if let text { summary = try? await aiService.summarizeImageText(text) }
-                else { summary = nil }
-                guard !Task.isCancelled, !stopped else { break }
-                await DatabaseManager.shared.applyPhotoOCR(messageId: item.id, chatId: item.chatId, text: text, summary: summary)
+                await DatabaseManager.shared.applyPhotoOCR(messageId: item.id, chatId: item.chatId, text: text, summary: nil)
             } catch {
                 // Transient (network / rate limit / client not ready) — leave
                 // pending; the next pass retries.

@@ -12,7 +12,7 @@ How it works in one line: messages sync into a local SQLite store, an AI pass ex
 - [xcodegen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 - Go 1.25+, Python 3.10+, and Node.js 20+ for the WhatsApp bridge and checks
 - A Telegram api_id / api_hash from <https://my.telegram.org/apps> if connecting Telegram
-- Optional AI: **Continue with ChatGPT** using an eligible ChatGPT plan, or your own provider API key. Source builds include no shared API key, managed proxy, telemetry DSN, or automatic update feed.
+- AI runs on the Claude Code or Codex you already use — your existing subscription, no API keys. Source builds include no shared key, telemetry DSN, or automatic update feed.
 
 ### One-time setup
 
@@ -33,7 +33,7 @@ You can leave any value blank. Empty values fall back to the runtime user-entry 
 | Variable | Empty → behavior |
 |---|---|
 | `PIDGY_TG_API_ID` / `PIDGY_TG_API_HASH` | AuthView shows the credential entry step on first launch |
-| `PIDGY_BUNDLED_OPENAI_API_KEY` | Preferences → AI Settings prompts for a BYO key |
+| `PIDGY_X_CLIENT_ID` | The X DMs connector shows as not configured |
 
 ### Build & run
 
@@ -53,11 +53,15 @@ The post-build step stamps the current commit into `Contents/Resources/PidgyBuil
 ./scripts/test.sh
 ```
 
-### Continue with ChatGPT
+### AI engine: your own Claude Code or Codex
 
-In onboarding or **Preferences → AI**, choose **Continue with ChatGPT**. A system browser opens the official authorization page. After you grant access, select a model from the account's returned catalog. No OpenAI API key or OAuth client secret is needed. `PIDGY_SOURCE_BUILD=1` enables this local OSS flow; maintainer/commercial builds leave `PIDGY_CHATGPT_OSS_ENABLED=NO` until separately approved. This AI connection is separate from the optional Pidgy account used for invites and billing; it does not import your ChatGPT chats.
+Pidgy has no API keys. All AI (reading chats into tasks, the Reply queue, Ask Pidgy, summaries) runs through the Claude Code or Codex CLI you already have installed and signed in to, so it uses your existing Claude or ChatGPT subscription. Onboarding and **Preferences → AI** detect both, show which account each is signed in with, and let you pick one. If neither is signed in, Pidgy opens Terminal on `claude auth login` / `codex login`.
 
-Requests consume your ChatGPT plan allowance or credits; they are not unlimited or priced as API-key requests. **Manage usage** opens ChatGPT's usage settings. Background fact extraction starts off and requires an explicit toggle. Limit failures are shown without switching to a separately billed provider. Model availability and eligibility are controlled by OpenAI. See the [integration guide](docs/chatgpt-sign-in.md) and [official open-source documentation](https://developers.openai.com/siwc/token-sharing-open-source).
+Calls run headless (`claude -p … --no-session-persistence`, `codex exec --ephemeral …`) in an empty scratch folder with no tools, hooks, MCP servers or project instructions, and API-key environment variables are stripped so the subscription is used. At most two background calls run at once; if the CLI reports a usage limit, Pidgy pauses AI until the reset.
+
+### Claude Code and Codex sessions as tasks
+
+Pidgy also reads your Claude Code sessions (`~/.claude/projects`, plus titles from the Claude desktop app) and Codex sessions (`~/.codex/sessions`) as a source. What you asked the agent becomes a task, an agent waiting on your answer lands in the Reply queue, and finished asks close. Pidgy's own AI calls are never saved there, so they are never read back.
 
 ### Prepare a public source snapshot
 
@@ -94,7 +98,7 @@ You should have received a `Pidgy-<sha>.dmg` file. To install:
    - **"Apple cannot verify Pidgy is free of malware"** — open System Settings → Privacy & Security → scroll to the bottom → click **Open Anyway** next to the Pidgy entry. (This appears for ad-hoc-signed beta builds; a notarized build won't show it.)
    - **"Pidgy is damaged and can't be opened"** — only happens if your Mac stripped the quarantine flag oddly. Run once: `xattr -dr com.apple.quarantine /Applications/Pidgy.app`.
 3. The app lives in your menu bar (the bird icon). Open the dashboard from the menu bar item or with **⌘ ⇧ T**.
-4. Setup has three stages: connect a source, choose optional AI, then try **⌘ ⇧ T** and decide whether Pidgy should start at login. Telegram, Slack, Gmail and WhatsApp are shown; availability depends on this build's configuration. Sources and AI can be set up later in Preferences. Connecting a source keeps setup open so you can add another.
+4. Setup has three stages: connect a source, pick Claude Code or Codex as the AI engine, then try **⌘ ⇧ T** and decide whether Pidgy should start at login. Telegram, Slack, Gmail and WhatsApp are shown; availability depends on this build's configuration. Sources and AI can be set up later in Preferences. Connecting a source keeps setup open so you can add another.
 
 
 ### What hits the network
@@ -102,12 +106,8 @@ You should have received a `Pidgy-<sha>.dmg` file. To install:
 | Endpoint | When | What gets sent |
 |---|---|---|
 | Telegram data centers (via TDLib) | Always, while signed in | Your Telegram session — sync chats and download message history |
-| `auth.openai.com`, `api.openai.com/v1/models`, `api.openai.com/v1/responses` | Only when you connect or use ChatGPT plan AI | OAuth registration/tokens for sign-in; selected message context and prompts for inference. Tokens stay local; Responses uses `store: false`. ChatGPT conversations are not imported |
-| Slack, Google/Gmail, WhatsApp service endpoints | When a source is connected | Source authorization, message sync, attachments, and connection state |
-| `api.typesafe.ai` | If you explicitly enable the separate TypeSafe/Jev key | Text supplied for enabled classification and predictive features; this provider is disabled while ChatGPT plan AI is selected |
-| `api.openai.com/v1/chat/completions` | When AI features run (fact extraction, Ask Pidgy answers, semantic search, summaries, reply suggestions) and an OpenAI key is configured | Recent message snippets from the chat being analyzed + the prompt that drives that feature |
-| `api.anthropic.com/v1/messages` | Same as above, if a Claude key is configured instead | Same |
-| Pidgy AI proxy (Cloudflare Worker) | Same as above, on the managed plan (no BYO key) | Same snippets — the proxy forwards to the model provider (Gemini via Vertex) and holds the provider key server-side |
+| Slack, Google/Gmail, X, WhatsApp service endpoints | When a source is connected | Source authorization, message sync, attachments, and connection state |
+| Anthropic (via your local `claude` CLI) or OpenAI (via your local `codex` CLI) | When AI features run (fact extraction, Ask Pidgy answers, semantic search, summaries) | Recent message snippets from the chat or agent session being analyzed + the prompt for that feature, sent by the CLI under your own Claude or ChatGPT sign-in. Pidgy itself holds no AI credential |
 | Pidgy AI proxy `/v1/invite/*`, `/v1/account/link` | Once at onboarding (invite-code redeem) and when you open Preferences → Invites | ONLY the invite code string + the random per-install id, plus — if you signed in — your Clerk session token so the account can be linked to this install. Never your Telegram account, never message content |
 | `clerk.com` (Clerk SDK) | Only if you choose Continue with Google / Apple in onboarding or Preferences → Account | The OAuth sign-in itself (in a system browser sheet) and session refreshes. Clerk stores your email + name. Nothing about your chats. Skip sign-in and no request is made |
 | `*.ingest.us.sentry.io` (Sentry SDK) | If a Sentry DSN was bundled into the build — crashes only, plus the explicit `PidgyTelemetry.capture(error:)` non-fatal sites | Stack trace + device/OS metadata. Event bodies pass through `scrubEvent` (`Sources/App/PidgyTelemetry.swift`) before send, which strips raw Telegram message text, sender names, phone numbers, and API tokens. You can disable by building from source without `PIDGY_SENTRY_DSN` set |
@@ -133,7 +133,7 @@ Include:
 
 Preferences → **Reset all local data** wipes:
 - All Telegram credentials and the local TDLib database
-- All AI provider keys and locally saved ChatGPT tokens (disconnect the app in ChatGPT settings to revoke remote access after a reset)
+- Your AI engine choice (your Claude Code / Codex sign-in belongs to those CLIs and is untouched)
 - All UserDefaults (chip pins, includeBots, etc.)
 - The entire `~/Library/Application Support/Pidgy/` directory
 

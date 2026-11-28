@@ -148,11 +148,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         Task { await GmailConnectionManager.shared.restore() }
         Task { await WhatsAppConnectionManager.shared.restore() }
 
-        // Grandfather this install if it's running a pre-paywall build, so
-        // existing testers keep AI for free once enforcement is switched on.
-        // No-op once BillingGate.enforce flips true (new installs must subscribe).
-        BillingGate.grandfatherPreCutoverInstall()
-
         // Sparkle auto-updater. `startingUpdater: true` kicks off an
         // immediate background appcast check; the periodic cadence
         // then follows `SUScheduledCheckInterval` from Info.plist.
@@ -341,6 +336,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             openDashboard()
         }
         presentOnboardingIfNeeded(force: false)
+        #if DEBUG
+        presentOnboardingFromLaunchFlagIfRequested()
+        #endif
 
         graphBuildTask = Task { [weak self] in
             guard let self else { return }
@@ -503,6 +501,38 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         return false
     }
 
+    #if DEBUG
+    /// Developer launch flags, so any onboarding screen can be reviewed
+    /// without clicking through (or resetting) a real setup:
+    ///   PIDGY_ONBOARDING_REPLAY=1           full film, then setup
+    ///   PIDGY_ONBOARDING_STEP=<step>        skip the film, open at a step
+    /// Steps: welcome signIn invite sources telegramQR whatsAppQR
+    /// telegramPhone telegramCode telegramPassword intelligence shortcut
+    /// launchAtLogin done.
+    private func presentOnboardingFromLaunchFlagIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        if let raw = env["PIDGY_ONBOARDING_STEP"], !raw.isEmpty {
+            let steps: [String: (OnboardingStep, OnboardingConversationModel.SourceDetail?)] = [
+                "welcome": (.welcome, nil), "signin": (.signIn, nil), "invite": (.invite, nil),
+                "sources": (.sources, nil), "telegramqr": (.sources, .telegramQR(link: nil)),
+                "whatsappqr": (.sources, .whatsAppQR), "telegramphone": (.telegramPhone, nil),
+                "telegramcode": (.telegramCode, nil), "telegrampassword": (.telegramPassword, nil),
+                "intelligence": (.intelligence, nil), "ai": (.intelligence, nil), "shortcut": (.shortcut, nil),
+                "launchatlogin": (.launchAtLogin, nil),
+                "done": (.done, nil)
+            ]
+            guard let (step, detail) = steps[raw.lowercased()] else {
+                logger.warning("Unknown PIDGY_ONBOARDING_STEP \(raw, privacy: .public)")
+                return
+            }
+            presentOnboardingIfNeeded(force: true)
+            onboardingController?.debugStart(at: step, detail: detail)
+        } else if env["PIDGY_ONBOARDING_REPLAY"] == "1" {
+            presentOnboardingIfNeeded(force: true)
+        }
+    }
+    #endif
+
     private func presentOnboardingIfNeeded(force: Bool) {
         let defaults = UserDefaults.standard
         let didComplete = defaults.bool(
@@ -511,6 +541,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         if !force && didComplete { return }
         if let onboardingController, onboardingController.hasSession {
+            stepAsideForOnboarding()
             onboardingController.show()
             return
         }
@@ -542,7 +573,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             }
         )
         onboardingController = controller
+        stepAsideForOnboarding()
         controller.show()
+    }
+
+    /// Setup owns the screen: Pidgy's own windows (dashboard, settings,
+    /// launcher) get out of the way instead of sitting under the night.
+    private func stepAsideForOnboarding() {
+        dashboardWindow?.orderOut(nil)
+        panelManager?.hide()
     }
 
     /// Full logout. Confirms (destructive — wipes all local data), then:

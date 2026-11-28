@@ -127,7 +127,9 @@ actor SourceSyncCoordinator {
                 kind: conversation.kind,
                 title: title,
                 updatedAt: messagePage.messages.map(\.date).max(),
-                unreadCount: messagePage.messages.filter(\.isUnread).count
+                unreadCount: messagePage.messages.filter(\.isUnread).count,
+                avatarURL: conversation.avatarURL,
+                isArchived: conversation.isArchived
             )
             try await DatabaseManager.shared.importCanonicalMessages(
                 account: account,

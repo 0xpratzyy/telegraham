@@ -60,7 +60,7 @@ enum DashboardPreferencePage: String, CaseIterable, Identifiable, Hashable {
     var subtitle: String {
         switch self {
         case .account:
-            return "Telegram, Gmail, Slack, and WhatsApp imports"
+            return "Telegram, Gmail, Slack, X, and WhatsApp imports"
         case .plan:
             return "Your plan, AI provider, and what it costs"
         case .memory:
@@ -192,7 +192,12 @@ enum PreferencesResetPlan {
         .slackTeamId,
         .slackTeamName,
         .slackAuthedUserId,
-        .slackTokenExpiry
+        .slackTokenExpiry,
+        .xAccessToken,
+        .xRefreshToken,
+        .xTokenExpiry,
+        .xUserId,
+        .xUsername
     ]
 
     static let userDefaultsKeysToDelete: [String] = [
@@ -213,6 +218,9 @@ enum PreferencesResetPlan {
         AppConstants.Preferences.inviteRegisteredKey,
         AppConstants.Preferences.inviteCodesCacheKey,
         AppConstants.Preferences.inviteReferralsKey,
+        // AI engine choice (the Claude Code / Codex sign-ins belong to those
+        // CLIs and are untouched).
+        "pidgy.ai.engine",
         // Raw strings: keys written by retired pipelines — still swept so
         // old installs reset cleanly.
         "dashboardTaskTriageContextVersion",
@@ -240,7 +248,6 @@ struct PreferencesResetService {
         aiService: AIService
     ) async {
         // Synchronous, fast: keychain + UserDefaults clears.
-        ChatGPTService.shared.resetLocalState()
         for key in PreferencesResetPlan.credentialKeysToDelete {
             try? KeychainManager.delete(for: key)
         }

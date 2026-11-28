@@ -85,10 +85,11 @@ struct WhatsAppPairingView: View {
 }
 
 enum WhatsAppQRCodeRenderer {
-    static func image(for value: String) -> NSImage? {
+    /// `correctionLevel` "Q" leaves room for a logo over the centre.
+    static func image(for value: String, correctionLevel: String = "M") -> NSImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(value.utf8)
-        filter.correctionLevel = "M"
+        filter.correctionLevel = correctionLevel
         guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 10, y: 10)) else {
             return nil
         }

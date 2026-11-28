@@ -22,7 +22,8 @@ extension DatabaseManager {
                         title: row["title"],
                         updatedAt: updated.map(Date.init(timeIntervalSince1970:)),
                         unreadCount: row["unread_count"] ?? 0,
-                        avatarURL: row["avatar_url"]
+                        avatarURL: row["avatar_url"],
+                        isArchived: ((row["archived"] as Int?) ?? 0) != 0
                     )
                 }
             }
@@ -35,6 +36,20 @@ extension DatabaseManager {
         try await write { db in
             try Self.upsertCanonicalSourceAccount(account, in: db)
             try Self.upsertCanonicalConversation(conversation, in: db)
+        }
+    }
+
+    /// Applies source-side archive state to already-imported conversations.
+    /// Unknown ids are ignored, so it is safe to pass every known session.
+    func setSourceConversationsArchived(_ states: [String: Bool]) async throws {
+        guard !states.isEmpty else { return }
+        try await write { db in
+            for (id, archived) in states {
+                try db.execute(
+                    sql: "UPDATE source_conversations SET archived = ? WHERE id = ? AND archived != ?",
+                    arguments: [archived ? 1 : 0, id, archived ? 1 : 0]
+                )
+            }
         }
     }
 
@@ -201,19 +216,20 @@ extension DatabaseManager {
             try db.execute(
                 sql: """
                     INSERT INTO source_conversations
-                    (id, account_id, source, external_id, kind, title, updated_at, unread_count, avatar_url)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, account_id, source, external_id, kind, title, updated_at, unread_count, avatar_url, archived)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         title = excluded.title,
                         updated_at = COALESCE(excluded.updated_at, updated_at),
                         unread_count = excluded.unread_count,
-                        avatar_url = COALESCE(NULLIF(excluded.avatar_url, ''), avatar_url)
+                        avatar_url = COALESCE(NULLIF(excluded.avatar_url, ''), avatar_url),
+                        archived = excluded.archived
                     """,
                 arguments: [
                     conversation.id, account.id, conversation.source.rawValue,
                     conversation.externalID, conversation.kind.rawValue,
                     conversation.title, conversation.updatedAt?.timeIntervalSince1970,
-                    conversation.unreadCount, conversation.avatarURL
+                    conversation.unreadCount, conversation.avatarURL, conversation.isArchived ? 1 : 0
                 ]
             )
             try Self.insertMessages(records, into: db)

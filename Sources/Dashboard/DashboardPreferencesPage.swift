@@ -9,6 +9,8 @@ struct DashboardPreferencesPage: View {
     @StateObject private var integrationConnections = IntegrationConnectionStore.shared
     @ObservedObject private var slack = SlackConnectionManager.shared
     @ObservedObject private var gmail = GmailConnectionManager.shared
+    @ObservedObject private var agentSessions = AgentSessionConnectionManager.shared
+    @ObservedObject private var xConnection = XConnectionManager.shared
     @ObservedObject private var whatsApp = WhatsAppConnectionManager.shared
     @AppStorage(AppConstants.Preferences.includeBotsInAISearchKey) private var includeBotsInAISearch = false
     @AppStorage(AppConstants.Preferences.showPigeonFlockKey) private var showPigeonFlock = true
@@ -35,18 +37,13 @@ struct DashboardPreferencesPage: View {
     @State private var showWhatsAppOptions = false
     @State private var showWhatsAppPairing = false
     @State private var showTelegramAdvanced = false
-    @State private var selectedAIProvider: AIProviderConfig.ProviderType = .none
-    @State private var selectedBYOKProvider: BYOKProvider = .openAI
-    @State private var aiApiKey = ""
-    @State private var aiModel = ""
-    @State private var aiBaseURL = ""
+    @State private var fastModelInput = ""
+    @State private var smartModelInput = ""
     @State private var aiStatus: DashboardPreferenceStatus?
     @State private var isTestingConnection = false
     @State private var testConnectionStatus: DashboardPreferenceStatus?
-    @State private var typeSafeKey = ""
-    @State private var typeSafeStatus: DashboardPreferenceStatus?
-    @State private var isTestingTypeSafe = false
-    @State private var typeSafeBenchmarkReport: String?
+    @State private var engineCopyNote: LocalAgentKind?
+    @State private var usagePausedUntil: Date?
     @State private var usageOverview: AIUsageOverview = .empty
     /// Live counts for the Memory page headline (facts / open loops / chats
     /// read). Loaded when the page opens; nil until then so tiles render 0
@@ -64,10 +61,6 @@ struct DashboardPreferencesPage: View {
     @State private var showDeleteConfirmation = false
     @State private var isResetting = false
     @StateObject private var archivedChatsStore = ArchivedChatsStore.shared
-    @ObservedObject private var entitlements = EntitlementStore.shared
-    @State private var licenseKeyInput = ""
-    @State private var isActivatingLicense = false
-    @State private var licenseError: String?
     /// Resolved chats for the archived-chats list, keyed by chat id.
     /// Stores the full TGChat (not just the title) so each row can
     /// render the chat's avatar + DM/group shape. Populated on
@@ -132,11 +125,8 @@ struct DashboardPreferencesPage: View {
         .task(id: selectedPage) {
             await refreshDataIfNeeded(for: selectedPage)
         }
-        .onChange(of: selectedBYOKProvider) { oldValue, newValue in
-            guard oldValue != newValue else { return }
-            selectedAIProvider = newValue.providerType
-            loadAIFields(for: newValue)
-            aiStatus = nil
+        .onChange(of: aiService.providerType) {
+            loadAIConfig()
             testConnectionStatus = nil
         }
         .onChange(of: includeBotsInAISearch) {
@@ -329,9 +319,9 @@ struct DashboardPreferencesPage: View {
                 tint: telegramService.authState == .ready ? PidgyDashboardTheme.green : PidgyDashboardTheme.yellow
             ),
             DashboardPreferenceStatusItem(
-                title: "AI provider",
-                value: aiService.isConfigured ? aiService.providerType.rawValue : "Not set",
-                caption: aiService.isConfigured ? "Ready for dashboard actions" : "Open AI to configure",
+                title: "AI engine",
+                value: aiService.selectedAgent?.displayName ?? "Not set",
+                caption: aiService.isConfigured ? "Runs on your subscription" : "Open AI to connect Claude Code or Codex",
                 systemImage: "sparkles",
                 tint: aiService.isConfigured ? PidgyDashboardTheme.green : PidgyDashboardTheme.yellow
             ),
@@ -550,7 +540,13 @@ struct DashboardPreferencesPage: View {
                     sourceDivider
                     slackConnectionRow
                     sourceDivider
+                    xConnectionRow
+                    sourceDivider
                     whatsAppConnectionRow
+                    sourceDivider
+                    agentSessionRow(.claudeCode)
+                    sourceDivider
+                    agentSessionRow(.codex)
                     sourceDivider
                     telegramConnectionRow
                 }
@@ -571,7 +567,9 @@ struct DashboardPreferencesPage: View {
         if whatsApp.isConnected || integrationAccount(for: .whatsapp) != nil { sources.insert(.whatsapp) }
         if !gmail.accounts.isEmpty { sources.insert(.gmail) }
         if case .connected = slack.state { sources.insert(.slack) }
+        if xConnection.hasAccount { sources.insert(.x) }
         if telegramService.authState == .ready { sources.insert(.telegram) }
+        for agent in AgentSessionKind.allCases where agentSessions.isEnabled(agent) { sources.insert(agent.source) }
         return sources.count
     }
 
@@ -720,6 +718,61 @@ struct DashboardPreferencesPage: View {
         .padding(16)
     }
 
+    private var xConnectionRow: some View {
+        HStack(spacing: 10) {
+            integrationIcon(.x)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("X")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.Pidgy.fg1)
+                Text(xStatusText)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.Pidgy.fg3)
+                    .lineLimit(2)
+            }
+            Spacer()
+            if xConnection.state == .connecting {
+                ProgressView().controlSize(.small)
+            } else if xConnection.hasAccount {
+                if case .syncing = xConnection.state { ProgressView().controlSize(.small) }
+                Menu {
+                    Button("Sync now", systemImage: "arrow.clockwise") {
+                        Task { await xConnection.sync() }
+                    }
+                    Button("Disconnect", systemImage: "xmark", role: .destructive) { xConnection.disconnect() }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.Pidgy.fg2)
+                        .frame(width: 28, height: 28)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            } else if xConnection.state != .unavailable {
+                PrefGhostButton(title: "Connect", systemImage: "link") {
+                    Task { await xConnection.connect() }
+                }
+            }
+        }
+        .padding(16)
+    }
+
+    private var xStatusText: String {
+        switch xConnection.state {
+        case .unavailable: return "X OAuth is not configured in this build"
+        case .disconnected: return "Direct messages via read-only OAuth. X bills per message read, so Pidgy reads the last 30 days once, then only new ones."
+        case .connecting: return "Finish signing in in your browser…"
+        case .syncing(let name): return "\(name) · syncing…"
+        case .connected(let name):
+            if let synced = xConnection.lastSyncedAt {
+                return "\(name) · synced \(synced.formatted(.relative(presentation: .named)))"
+            }
+            return name
+        case .failed(let message): return message
+        }
+    }
+
     private var whatsAppConnectionRow: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
@@ -791,6 +844,41 @@ struct DashboardPreferencesPage: View {
                 .padding(.bottom, 14)
             }
         }
+    }
+
+    /// Coding-agent history is read from local files: no account, no sign-in,
+    /// so connecting is just switching it on.
+    private func agentSessionRow(_ agent: AgentSessionKind) -> some View {
+        let enabled = agentSessions.isEnabled(agent)
+        let syncing = agentSessions.syncing.contains(agent)
+        let installed = agentSessions.isInstalled(agent)
+        let status: String = {
+            if let message = agentSessions.statusMessage[agent], enabled { return message }
+            return installed ? "Read-only · sessions on this Mac" : "No sessions found on this Mac"
+        }()
+        return HStack(spacing: 10) {
+            integrationIcon(agent.source)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(agent.source.displayName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.Pidgy.fg1)
+                Text(status)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.Pidgy.fg3)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if syncing { ProgressView().controlSize(.small) }
+            Toggle("", isOn: Binding(
+                get: { agentSessions.isEnabled(agent) },
+                set: { value in Task { await agentSessions.setEnabled(agent, value) } }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .help("Read \(agent.source.displayName) sessions so Pidgy can track what you asked and what is waiting on you")
+        }
+        .padding(16)
     }
 
     private var telegramConnectionRow: some View {
@@ -969,185 +1057,113 @@ struct DashboardPreferencesPage: View {
 
     private var aiPage: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ChatGPTConnectionView()
-                .padding(.bottom, 18)
-            if BillingGate.showBillingUI {
-                planSection
-                // The provider/key block only matters on BYOK; on the
-                // managed (Pidgy AI) plan there's nothing to configure.
-                if entitlements.selectedPlan == .byok {
-                    aiProviderSection
-                } else {
-                    managedAINote
-                }
-            } else {
-                // Pre-cutover: no plan/billing UI yet. AI runs on the bundled
-                // key/proxy by default, and anyone who wants their own key still
-                // configures it right here — exactly the 1.0.14 behaviour.
-                aiProviderSection
-            }
-            typeSafeSection.disabled(aiService.providerType == .chatgpt)
+            engineSection
             usageSection
         }
+        .task {
+            await aiService.refreshEngineStatus()
+            usagePausedUntil = await aiService.usageLimitPausedUntil()
+        }
     }
 
-    private var typeSafeSection: some View {
-        PrefSection {
+    /// The only AI setting: which local agent Pidgy runs through. No keys —
+    /// Pidgy uses the Claude Code / Codex sign-in already on this Mac.
+    private var engineSection: some View {
+        PrefSection(topPadding: 0) {
             PrefSectionHead(
-                title: "TypeSafe · experimental",
-                subtitle: aiService.providerType == .chatgpt
-                    ? "Disabled while using your ChatGPT plan. TypeSafe is billed separately."
-                    : "Fast decisions with Jev. Your current model still writes summaries and replies."
-            )
-            PrefField(
-                label: aiService.isTypeSafeEnabled ? "Connected · jev-1.13.0" : "API key",
-                hint: "Uses TypeSafe for quick search matches, summary evidence, to-dos and image-text classification. Search text, candidate chat names and matching message snippets go to TypeSafe while typing. Your current model handles full search planning and writes summaries."
+                title: "AI engine",
+                subtitle: "Pidgy runs on the Claude Code or Codex you're already signed in to — your subscription, no API keys."
             ) {
-                PrefMinInput(text: $typeSafeKey, placeholder: aiService.isTypeSafeEnabled ? "Replace TypeSafe key" : "TypeSafe API key", isSecure: true, monospaced: true)
-            }
-            PrefField(
-                label: "$0.042 / million input tokens",
-                hint: "Output is free. At 1,000 input tokens each, 10,000 decisions cost $0.42. Fallback calls cost extra.",
-                right: {
-                    HStack(spacing: 10) {
-                        if isTestingTypeSafe { ProgressView().controlSize(.small) }
-                        PrefGhostButton(title: "Test & enable", systemImage: "bolt") {
-                            Task { await connectTypeSafe() }
-                        }
-                        .disabled(isTestingTypeSafe || typeSafeKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        if aiService.isTypeSafeEnabled {
-                            PrefGhostButton(title: "Disconnect", systemImage: "xmark", tone: .danger) {
-                                do {
-                                    try aiService.disableTypeSafe()
-                                    typeSafeStatus = .success("Disconnected")
-                                    typeSafeBenchmarkReport = nil
-                                    typeSafeKey = ""
-                                } catch { typeSafeStatus = .error(error.localizedDescription) }
-                            }
-                            .disabled(isTestingTypeSafe)
+                if aiService.isCheckingEngines {
+                    ProgressView().controlSize(.small)
+                } else {
+                    PrefGhostButton(title: "Check again", systemImage: "arrow.clockwise") {
+                        Task {
+                            await aiService.refreshEngineStatus()
+                            usagePausedUntil = await aiService.usageLimitPausedUntil()
                         }
                     }
                 }
-            )
-            if let typeSafeStatus {
-                DashboardPreferenceInlineStatus(status: typeSafeStatus)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
             }
-            PrefField(
-                label: "Compare with current model",
-                hint: "Runs 6 synthetic to-dos through both models, 3 times. Shows latency, accuracy and Jev cost. Uses both API balances.",
-                right: {
-                    PrefGhostButton(title: "Run comparison", systemImage: "speedometer") {
-                        Task { await compareTypeSafe() }
-                    }
-                    .disabled(isTestingTypeSafe || !aiService.isTypeSafeEnabled || !aiService.isConfigured)
-                }
-            )
-            if let typeSafeBenchmarkReport {
-                Text(typeSafeBenchmarkReport)
-                    .font(.system(size: 12)).foregroundStyle(Color.Pidgy.fg2)
-                    .textSelection(.enabled).padding(16)
+
+            ForEach(LocalAgentKind.allCases) { kind in
+                engineRow(kind)
             }
-        }
-    }
 
-    private func connectTypeSafe() async {
-        isTestingTypeSafe = true
-        typeSafeStatus = nil
-        typeSafeBenchmarkReport = nil
-        defer { isTestingTypeSafe = false }
-        do {
-            let result = try await aiService.enableTypeSafe(apiKey: typeSafeKey)
-            typeSafeKey = ""
-            typeSafeStatus = .success("Connected · \(Int(result.milliseconds)) ms")
-        } catch { typeSafeStatus = .error(error.localizedDescription) }
-    }
-
-    private func compareTypeSafe() async {
-        isTestingTypeSafe = true
-        typeSafeBenchmarkReport = nil
-        typeSafeStatus = nil
-        defer { isTestingTypeSafe = false }
-        do { typeSafeBenchmarkReport = try await aiService.benchmarkTypeSafe() }
-        catch { typeSafeStatus = .error(error.localizedDescription) }
-    }
-
-    private var managedAINote: some View {
-        PrefSection {
-            PrefSectionHead(
-                title: "AI provider",
-                subtitle: "How AI features are powered"
-            )
-            PrefField(
-                label: "Managed by Pidgy",
-                hint: "On the Pidgy AI plan we run the model for you — nothing to set up. Switch to Bring your own key under Your plan to use your own provider."
-            )
-        }
-    }
-
-    private var aiProviderSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            PrefSection {
-                PrefSectionHead(
-                    title: aiService.providerType == .chatgpt ? "Use an API key instead" : "Provider",
-                    subtitle: "Your key, used for reply queue, tasks, summaries, and semantic search"
-                ) {
-                    Picker("", selection: $selectedBYOKProvider) {
-                        ForEach(BYOKProvider.allCases) { provider in
-                            Text(provider.displayName).tag(provider)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 220)
-                }
-
-                PrefField(label: "API key", hint: "Stored in Keychain — goes straight to \(selectedBYOKProvider.displayName), never through Pidgy") {
-                    PrefMinInput(text: $aiApiKey, placeholder: "\(selectedBYOKProvider.displayName) API key", isSecure: true, monospaced: true)
-                }
-                if selectedBYOKProvider.requiresCustomBaseURL {
-                    PrefField(label: "Base URL", hint: "OpenAI-compatible chat-completions endpoint") {
-                        PrefMinInput(text: $aiBaseURL, placeholder: "https://host/v1/chat/completions", monospaced: true)
-                    }
-                }
-                PrefField(label: "Model", hint: selectedBYOKProvider.defaultModel.isEmpty ? "Enter the model id" : "Default: \(selectedBYOKProvider.defaultModel)") {
-                    PrefMinInput(text: $aiModel, placeholder: selectedBYOKProvider.defaultModel.isEmpty ? "model id" : selectedBYOKProvider.defaultModel, monospaced: true)
-                }
-
+            if let usagePausedUntil {
                 PrefField(
-                    label: "Provider config",
-                    hint: "Save before testing a connection",
-                    right: {
-                        HStack(spacing: 10) {
-                            if let aiStatus {
-                                DashboardPreferenceInlineStatus(status: aiStatus)
-                            }
-                            PrefGhostButton(title: "Save", systemImage: "checkmark", action: saveAIConfig)
-                        }
-                    }
+                    label: "Paused to protect your limits",
+                    hint: "Your plan reported a usage limit. Pidgy resumes reading at \(usagePausedUntil.formatted(date: .omitted, time: .shortened))."
                 )
+            }
 
+            if let agent = aiService.selectedAgent, aiService.isConfigured {
                 PrefField(
-                    label: "Connection test",
-                    hint: "Sends a tiny provider health check",
+                    label: "Background model",
+                    hint: "Reads your chats and sessions into tasks. Leave blank for \(agent.defaultFastModel ?? "the \(agent.displayName) default")."
+                ) {
+                    PrefMinInput(text: $fastModelInput, placeholder: agent.defaultFastModel ?? "default", monospaced: true)
+                }
+                PrefField(
+                    label: "Chat model",
+                    hint: "Answers Ask Pidgy and writes summaries. Leave blank for \(agent.defaultSmartModel ?? "the \(agent.displayName) default")."
+                ) {
+                    PrefMinInput(text: $smartModelInput, placeholder: agent.defaultSmartModel ?? "default", monospaced: true)
+                }
+                PrefField(
+                    label: "Check the engine",
+                    hint: "Saves the models and sends one tiny request",
                     right: {
                         HStack(spacing: 10) {
-                            if isTestingConnection {
-                                ProgressView()
-                                    .controlSize(.small)
+                            if isTestingConnection { ProgressView().controlSize(.small) }
+                            if let status = testConnectionStatus ?? aiStatus {
+                                DashboardPreferenceInlineStatus(status: status)
                             }
-                            if let testConnectionStatus {
-                                DashboardPreferenceInlineStatus(status: testConnectionStatus)
-                            }
-                            PrefGhostButton(title: "Test", systemImage: "bolt") {
+                            PrefGhostButton(title: "Save & test", systemImage: "bolt") {
                                 Task { await testConnection() }
                             }
-                            .disabled(isTestingConnection || aiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(isTestingConnection)
                         }
                     }
                 )
             }
-
         }
+    }
+
+    private func engineRow(_ kind: LocalAgentKind) -> some View {
+        let status = aiService.engineStatuses[kind]
+        let inUse = aiService.selectedAgent == kind && aiService.isConfigured
+        let hint: String = {
+            guard let status else { return "Checking…" }
+            if status.isReady { return status.accountLabel ?? "Signed in" }
+            if engineCopyNote == kind { return "Copied — paste it into Terminal, then press Check again." }
+            return status.problem ?? "Not available"
+        }()
+        return PrefField(
+            label: inUse ? "\(kind.displayName) · in use" : kind.displayName,
+            hint: hint,
+            right: {
+                if inUse {
+                    PrefGhostButton(title: "Turn off", systemImage: "pause") {
+                        aiService.configure(type: .none)
+                    }
+                } else if status?.isReady == true {
+                    PrefGhostButton(title: "Use", systemImage: "checkmark") {
+                        aiService.configure(type: kind.providerType)
+                    }
+                } else if status?.isInstalled == true {
+                    PrefGhostButton(title: "Copy sign-in command", systemImage: "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(kind.loginCommand, forType: .string)
+                        engineCopyNote = kind
+                    }
+                } else if status != nil {
+                    PrefGhostButton(title: "Install", systemImage: "arrow.down.circle") {
+                        NSWorkspace.shared.open(kind.installURL)
+                    }
+                }
+            }
+        )
     }
 
     /// "Preferences" page — collects the small toggleable bits of
@@ -1481,156 +1497,6 @@ struct DashboardPreferencesPage: View {
             if let chat = try? await telegramService.getChat(id: chatId) {
                 archivedChats[chatId] = chat
             }
-        }
-    }
-
-    private var planStatusLine: (title: String, detail: String) {
-        switch entitlements.status {
-        case .none:
-            return ("No plan yet", "Pick a plan to start your free trial.")
-        case let .trial(daysLeft, plan):
-            let unit = daysLeft == 1 ? "day" : "days"
-            return ("Free trial · \(plan.title)", "\(daysLeft) \(unit) left, then $\(plan.monthlyPriceUSD)/mo.")
-        case let .active(plan):
-            return ("\(plan.title) · active", "$\(plan.monthlyPriceUSD)/mo subscription.")
-        case let .expired(plan):
-            return ("Trial ended", "Subscribe to \(plan.title) ($\(plan.monthlyPriceUSD)/mo) to keep AI features.")
-        }
-    }
-
-    private var planSection: some View {
-        PrefSection(topPadding: 0) {
-            PrefSectionHead(
-                title: "Your plan",
-                subtitle: "Subscription, trial, and how AI is powered"
-            )
-
-            PrefField(label: planStatusLine.title, hint: planStatusLine.detail) {
-                planActionButton
-            }
-
-            // Plan (BYOK vs Pidgy AI) is determined by the subscription — NOT a
-            // local toggle, which would desync from what Dodo actually bills.
-            // Shown read-only here; changing it goes through Manage subscription.
-            PrefField(
-                label: "Plan",
-                hint: planChangeHint
-            ) {
-                if let plan = entitlements.selectedPlan {
-                    Text("\(plan.title) · $\(plan.monthlyPriceUSD)/mo")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.Pidgy.fg2)
-                } else {
-                    // First-time pick for an existing user who never chose one.
-                    // Not a toggle: it disappears once a plan is set, and after
-                    // that, switching only happens through Manage subscription.
-                    HStack(spacing: 8) {
-                        ForEach(PidgyPlan.allCases) { plan in
-                            Button {
-                                entitlements.startTrial(plan: plan)
-                            } label: {
-                                Text("\(plan.title) · $\(plan.monthlyPriceUSD)")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(Color.Pidgy.fg2)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Capsule().stroke(Color.Pidgy.border2))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-
-            licenseRow
-        }
-    }
-
-    private var planChangeHint: String {
-        switch entitlements.status {
-        case .none:
-            return "Choose a plan to start your free trial."
-        case .active:
-            return "\(entitlements.selectedPlan?.tagline ?? ""). To switch, use Manage subscription above."
-        default:
-            return entitlements.selectedPlan?.tagline ?? "Chosen when you set up Pidgy."
-        }
-    }
-
-    /// One contextual billing action — never a plan toggle. Trial/expired →
-    /// subscribe via Dodo checkout; active → manage (upgrade/downgrade/cancel)
-    /// via the Dodo customer portal.
-    @ViewBuilder
-    private var planActionButton: some View {
-        switch entitlements.status {
-        case .active:
-            if let url = entitlements.manageSubscriptionURL {
-                PrefGhostButton(title: "Manage subscription", systemImage: "creditcard") {
-                    NSWorkspace.shared.open(url)
-                }
-            } else {
-                Text("Manage from your Dodo email")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.Pidgy.fg4)
-            }
-        case .trial, .expired:
-            if let plan = entitlements.selectedPlan, let url = entitlements.checkoutURL(for: plan) {
-                PrefGhostButton(title: "Subscribe", systemImage: "creditcard") {
-                    NSWorkspace.shared.open(url)
-                }
-            } else {
-                Text("Payments coming soon")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.Pidgy.fg4)
-            }
-        case .none:
-            Text("Choose a plan during setup")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.Pidgy.fg4)
-        }
-    }
-
-    @ViewBuilder
-    private var licenseRow: some View {
-        if case .active = entitlements.status, entitlements.hasLicenseKey {
-            PrefField(
-                label: "License",
-                hint: "This device is activated. Deactivate to free the slot for another Mac."
-            ) {
-                PrefGhostButton(title: "Deactivate", systemImage: "minus.circle") {
-                    Task { await entitlements.removeLicense() }
-                }
-            }
-        } else {
-            PrefField(
-                label: "Have a license key?",
-                hint: licenseError ?? "Paste the key Dodo emailed after you subscribed."
-            ) {
-                HStack(spacing: 8) {
-                    PrefMinInput(text: $licenseKeyInput, placeholder: "PIDGY-XXXX-…", isSecure: false, monospaced: true)
-                        .frame(width: 200)
-                    PrefGhostButton(title: isActivatingLicense ? "…" : "Activate", systemImage: "key") {
-                        activateLicense()
-                    }
-                }
-            }
-        }
-    }
-
-    private func activateLicense() {
-        let key = licenseKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, !isActivatingLicense else { return }
-        isActivatingLicense = true
-        licenseError = nil
-        let deviceName = Host.current().localizedName ?? "Mac"
-        Task { @MainActor in
-            do {
-                try await entitlements.activateLicense(key, deviceName: deviceName)
-                licenseKeyInput = ""
-            } catch {
-                licenseError = (error as? LocalizedError)?.errorDescription ?? "Couldn't activate that key."
-            }
-            isActivatingLicense = false
         }
     }
 
@@ -2404,67 +2270,19 @@ struct DashboardPreferencesPage: View {
     }
 
     private func loadAIConfig() {
-        selectedAIProvider = aiService.providerType
-        let persisted = aiService.persistedConfiguration(for: aiService.providerType)
-        // Re-select the preset row from the persisted (type, base URL).
-        selectedBYOKProvider = BYOKProvider.infer(
-            providerType: aiService.providerType,
-            baseURL: persisted?.baseURL
-        )
-        loadAIFields(for: selectedBYOKProvider)
-    }
-
-    private func loadAIFields(for preset: BYOKProvider) {
-        if let persisted = aiService.persistedConfiguration(for: preset.providerType) {
-            aiApiKey = persisted.apiKey
-            // Leave the model field blank when it's just the default (the
-            // placeholder shows it); only surface an explicitly-chosen model.
-            aiModel = persisted.model == preset.defaultModel ? "" : persisted.model
-            aiBaseURL = preset.requiresCustomBaseURL ? (persisted.baseURL?.absoluteString ?? "") : ""
-        } else {
-            aiApiKey = ""
-            aiModel = ""
-            aiBaseURL = ""
+        guard let agent = aiService.selectedAgent else {
+            fastModelInput = ""
+            smartModelInput = ""
+            return
         }
+        fastModelInput = LocalAgentSettings.storedModelOverride(fast: true, for: agent)
+        smartModelInput = LocalAgentSettings.storedModelOverride(fast: false, for: agent)
     }
 
     private func saveAIConfig() {
-        let preset = selectedBYOKProvider
-        let trimmedKey = aiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedModel = aiModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedBaseURL = aiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard !trimmedKey.isEmpty else {
-            setAIStatus(.error("API key required"))
-            return
-        }
-
-        // Resolve the OpenAI-compatible endpoint: custom → user field (must be
-        // an https URL); a named preset → its built-in base URL; Anthropic →
-        // nil (the native client owns its endpoint).
-        var endpoint: URL?
-        if preset.providerType == .openai {
-            if preset.requiresCustomBaseURL {
-                guard let url = URL(string: trimmedBaseURL), url.scheme?.hasPrefix("http") == true else {
-                    setAIStatus(.error("Enter a valid base URL (https://…/chat/completions)"))
-                    return
-                }
-                endpoint = url
-            } else {
-                endpoint = preset.defaultBaseURL
-            }
-        }
-
-        aiApiKey = trimmedKey
-        aiModel = trimmedModel
-        aiBaseURL = trimmedBaseURL
-        selectedAIProvider = preset.providerType
-        aiService.configure(
-            type: preset.providerType,
-            apiKey: trimmedKey,
-            model: trimmedModel.isEmpty ? preset.defaultModel : trimmedModel,
-            openAIEndpointURL: endpoint
-        )
+        guard let agent = aiService.selectedAgent else { return }
+        LocalAgentSettings.setModels(fast: fastModelInput, smart: smartModelInput, for: agent)
+        aiService.reloadEngine()
         setAIStatus(.success("Saved"))
     }
 
@@ -2472,16 +2290,14 @@ struct DashboardPreferencesPage: View {
         isTestingConnection = true
         testConnectionStatus = nil
         defer { isTestingConnection = false }
-
         saveAIConfig()
         guard aiService.isConfigured else {
-            testConnectionStatus = .error("Save a valid key first")
+            testConnectionStatus = .error("Pick Claude Code or Codex first")
             return
         }
-
         do {
             let success = try await aiService.testConnection()
-            testConnectionStatus = success ? .success("Connected") : .error("Failed")
+            testConnectionStatus = success ? .success("Working") : .error("Failed")
         } catch {
             testConnectionStatus = .error(error.localizedDescription)
         }
@@ -2500,11 +2316,8 @@ struct DashboardPreferencesPage: View {
 
         apiId = ""
         apiHash = ""
-        aiApiKey = ""
-        aiModel = ""
-        aiBaseURL = ""
-        selectedAIProvider = .none
-        selectedBYOKProvider = .openAI
+        fastModelInput = ""
+        smartModelInput = ""
         includeBotsInAISearch = false
         showPigeonFlock = true
         contextLayerEnabled = true

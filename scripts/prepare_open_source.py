@@ -48,9 +48,6 @@ def export(root, destination):
     if config.exists():
         import re
         config.write_text(re.sub(r'(?m)^id = "[a-f0-9]{32}"$', 'id = ""', config.read_text()))
-    oss_config = destination / "Config/BetaSecrets.xcconfig"
-    if oss_config.exists():
-        oss_config.write_text(oss_config.read_text().replace("PIDGY_CHATGPT_OSS_ENABLED = NO", "PIDGY_CHATGPT_OSS_ENABLED = YES"))
     findings = scan(destination)
     if findings:
         shutil.rmtree(destination)

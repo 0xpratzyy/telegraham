@@ -2,458 +2,474 @@
 //  OnboardingFilmView.swift
 //  Pidgy
 //
-//  A readable brand introduction followed by a short product demo.
-//  Start setup is available immediately; the demo never blocks setup.
+//  The night stage and its short film. The desktop dims to night, a flock
+//  writes the wordmark and Pidgy lands on it; a line of light draws under
+//  the tagline, rises and grows into the voice panel, and the launcher
+//  unfolds beneath. Then three real questions — what needs a reply, what
+//  did I promise, catch me up — each typed, thought about, answered.
+//
+//  The film is plain state changed on a cue sheet (the window controller's
+//  `playFilm`), so SwiftUI animates it; nothing redraws on a timeline.
 //
 
 import AppKit
 import SwiftUI
-
-// MARK: - Brand palette
-
-/// Onboarding's accent set: the iridescence of a pigeon's neck against dawn
-/// light. Teal for "go", violet for "chosen", peach for warmth.
-enum OnboardingBrand {
-    static let teal = Color(hex: 0x3DBFA6)
-    static let green = Color(hex: 0x4EBE7A)
-    static let violet = Color(hex: 0x8B7CF6)
-    static let periwinkle = Color(hex: 0x7BA3F0)
-    static let peach = Color(hex: 0xF2B98A)
-}
 
 // MARK: - Layout
 
 /// Screen geometry every scene hangs off.
 struct OnboardingLayout {
     let size: CGSize
-    /// Where the flock funnels to at the end (the menu bar item), in stage
+    /// Where the bird flies at the end (the menu bar item), in stage
     /// coordinates. Defaults to the top-right.
     var menuBarPoint: CGPoint
 
     init(size: CGSize, menuBarPoint: CGPoint? = nil) {
         self.size = size
-        self.menuBarPoint = menuBarPoint ?? CGPoint(x: size.width - 90, y: 12)
+        self.menuBarPoint = menuBarPoint ?? CGPoint(x: size.width - 262, y: 12)
     }
 
     var center: CGPoint { CGPoint(x: size.width / 2, y: size.height / 2) }
 
-    // Film
-    /// The parapet edge in the rooftop backdrop — the bird lands on the wall.
-    var landing: CGPoint { CGPoint(x: center.x - 190, y: size.height * 0.882) }
-    var pillWidth: CGFloat { min(640, size.width * 0.5) }
-    var pillTop: CGFloat { size.height * 0.5 - 29 }
-    var pillPerch: CGPoint { CGPoint(x: center.x - pillWidth / 2 + 44, y: pillTop + 1) }
+    /// One column for the panel, the launcher and the answers.
+    var columnWidth: CGFloat { max(320, min(720, size.width - 96)) }
+    var columnX: CGFloat { (size.width - columnWidth) / 2 }
+    var columnMaxX: CGFloat { columnX + columnWidth }
 
-    // Steps (float on the stage, no container)
-    var columnWidth: CGFloat { max(240, min(560, size.width - 64)) }
-    var columnHeight: CGFloat { min(620, max(260, size.height - 160)) }
-    var columnTop: CGFloat { max(64, (size.height - columnHeight) / 2) }
-    var qrSide: CGFloat { min(200, size.height * 0.28) }
-    /// Top edge of the QR tile, where the bird sits while you scan. The
-    /// heading is ~80pt tall at 30pt over two lines, then 26pt spacing.
-    var qrPerch: CGPoint { CGPoint(x: center.x + qrSide / 2 - 30, y: columnTop + 80 + 26 + 4 + 1) }
+    /// Short screens tighten the vertical rhythm a little.
+    var isCompact: Bool { size.height < 760 }
+
+    // The voice panel; its bottom edge carries the light.
+    var panelHeight: CGFloat { isCompact ? 140 : 156 }
+    var panelTop: CGFloat { min(240, max(112, size.height * 0.18)).rounded() }
+    var panelBottom: CGFloat { panelTop + panelHeight }
+    /// Pidgy sits on the panel's top edge, toward the right.
+    var perch: CGPoint { CGPoint(x: columnMaxX - 84, y: panelTop) }
+
+    // Film
+    var pillTop: CGFloat { panelBottom + 28 }
+    var pillHeight: CGFloat { 60 }
+    var cardsTop: CGFloat { pillTop + pillHeight + 20 }
+    var cardHeight: CGFloat { 76 }
+    var cardGap: CGFloat { 10 }
+    var wordmarkBaseline: CGFloat { (size.height * 0.452).rounded() }
+    var taglineCenterY: CGFloat { (size.height * 0.512).rounded() }
+    var hairlineY: CGFloat { (size.height * 0.548).rounded() }
+
+    // Setup
+    /// Controls sit 40 pt under the light, outside its bloom.
+    var controlsTop: CGFloat { panelBottom + (isCompact ? 30 : 40) }
+    var qrSide: CGFloat { min(200, max(160, size.height * 0.22)).rounded() }
 }
 
-// MARK: - Scene state
+// MARK: - Stage state
 
 @MainActor
-final class OnboardingSceneState: ObservableObject {
-    enum Phase { case film, cards }
+final class OnboardingStage: ObservableObject {
+    enum Phase { case film, setup }
     @Published var phase: Phase = .film
-    @Published var backdropOpacity: Double = 1
-    @Published var filmStart = Date()
-    /// Set when the user skips; the film view stops drawing immediately.
-    @Published var filmEnded = false
+    /// The desktop's darkness, 0…1.
+    @Published var night: Double = 0
+    /// The corner controls.
+    @Published var chrome: Double = 0
+    /// The film ended with the launcher on screen: setup starts from it.
+    var handoff = false
+
+    let panel = VoicePanel()
+    let light = VoiceLight()
+    let film = FilmState()
+    let pill = FilmPill()
 }
 
-// MARK: - Film
+@MainActor
+final class FilmState: ObservableObject {
+    struct Voice: Equatable {
+        let id: Int
+        let lines: [VoiceWords.Line]
+    }
+
+    enum Cards: Equatable { case replies, promises, digest }
+
+    @Published var flockStart: Date?
+    @Published var wordmarkShown = false
+    @Published var wordmarkGone = false
+    @Published var taglineShown = false
+    @Published var pillShown = false
+    @Published var voice: Voice?
+    @Published var cards: Cards?
+    @Published var cardsRevealed = 0
+}
+
+/// The launcher's typing, kept apart so each keystroke redraws only the pill.
+@MainActor
+final class FilmPill: ObservableObject {
+    @Published var typed = ""
+    @Published var caret = true
+    @Published var answered = false
+    @Published var pressed = false
+}
+
+// MARK: - Script
+
+/// What the film asks and what Pidgy answers.
+enum FilmScript {
+    struct Vignette {
+        let query: String
+        let answer: [String]
+        let cards: FilmState.Cards
+    }
+
+    static let intro = "Ask me anything about your chats."
+    static let vignettes: [Vignette] = [
+        Vignette(query: "what needs a reply today?",
+                 answer: ["Three people are waiting on you.", "Akhil’s invoice has waited longest."], cards: .replies),
+        Vignette(query: "what did I promise this week?",
+                 answer: ["You made three promises.", "One’s done. Two are due this week."], cards: .promises),
+        Vignette(query: "catch me up on #design",
+                 answer: ["Design moved fast this week.", "46 messages, three things to know."], cards: .digest)
+    ]
+    static let typingRate: Double = 26
+}
+
+// MARK: - Film view
 
 struct OnboardingFilmView: View {
-    @ObservedObject var scene: OnboardingSceneState
+    @ObservedObject var film: FilmState
+    let pill: FilmPill
     let layout: OnboardingLayout
-    let onSkip: () -> Void
-
-    static let duration: Double = 24.2
-
-    /// One idea per vignette, ~3.6s each, the pill never leaves centre.
-    struct Vignette {
-        enum Kind { case replies, sources, search, tasks, summary }
-        let kind: Kind
-        let query: String
-        let start: Double
-        var typeAt: Double { start + 0.15 }
-        var resultsAt: Double { start + 1.55 }
-        var end: Double { start + 3.6 }
-    }
-
-    static let vignettes: [Vignette] = [
-        Vignette(kind: .replies, query: "what needs a reply today?", start: 4.9),
-        Vignette(kind: .search, query: "where's the invoice Akhil sent?", start: 8.5),
-        Vignette(kind: .tasks, query: "what did I promise this week?", start: 12.1),
-        Vignette(kind: .summary, query: "catch me up on Design", start: 15.7),
-        Vignette(kind: .sources, query: "", start: 19.3)
-    ]
-
-    static func vignette(_ kind: Vignette.Kind) -> Vignette {
-        vignettes.first { $0.kind == kind }!
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 60)) { context in
-            let t = context.date.timeIntervalSince(scene.filmStart)
-            ZStack(alignment: .topLeading) {
-                Color.clear
-                brand(t)
-                launcherPill(t)
-                ForEach(Array(Self.vignettes.enumerated()), id: \.offset) { _, v in
-                    results(v, t)
-                }
-                sourceTiles(t)
+        ZStack(alignment: .topLeading) {
+            OnboardingWordmarkView(film: film, layout: layout)
+            if film.pillShown {
+                FilmPillView(pill: pill)
+                    .frame(width: layout.columnWidth, height: layout.pillHeight)
+                    .background(NightPalette.tile.opacity(NightPalette.tileOpacity),
+                                in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+                    .position(x: layout.center.x, y: layout.pillTop + layout.pillHeight / 2)
+                    .transition(.unfold(reduceMotion: reduceMotion))
+            }
+            if let voice = film.voice {
+                VoiceWords(lines: voice.lines, alignment: .leading, delay: 0)
+                    .frame(width: layout.columnWidth - 72, alignment: .leading)
+                    .id(voice.id)
+                    .transition(.voiceExit(reduceMotion: reduceMotion))
+                    .position(x: layout.center.x, y: layout.panelTop + (voice.lines.count > 1 ? 74 : 62))
+            }
+            if let cards = film.cards {
+                FilmCardsView(cards: cards, revealed: film.cardsRevealed, layout: layout)
+                    .id(cards)
+                    .transition(.asymmetric(insertion: .identity, removal: .exitDown(reduceMotion: reduceMotion)))
             }
         }
-        .frame(width: layout.size.width, height: layout.size.height)
-        .overlay(alignment: .bottomTrailing) {
-            Button(action: onSkip) {
-                HStack(spacing: 7) {
-                    Text("Skip intro")
-                    Image(systemName: "arrow.right")
-                }
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.7))
-                .padding(12)
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.defaultAction)
-            .padding(24)
-        }
-    }
-
-    // MARK: Curves
-
-    private func window(_ t: Double, _ a: Double, _ b: Double, fadeIn: Double = 0.4, fadeOut: Double = 0.4) -> Double {
-        guard t >= a, t <= b else { return 0 }
-        let i = min(1, (t - a) / fadeIn)
-        let o = min(1, (b - t) / fadeOut)
-        return min(i, o)
-    }
-
-    /// 0→1 between a and b with an ease-out.
-    private func ramp(_ t: Double, _ a: Double, _ b: Double) -> Double {
-        let k = min(1, max(0, (t - a) / (b - a)))
-        return 1 - pow(1 - k, 3)
-    }
-
-    private func typed(_ text: String, from t0: Double, at t: Double, cps: Double = 26) -> String {
-        guard t >= t0 else { return "" }
-        return String(text.prefix(Int((t - t0) * cps)))
-    }
-
-    // MARK: Beats
-
-    @ViewBuilder
-    private func brand(_ t: Double) -> some View {
-        VStack(spacing: 12) {
-            OnboardingFlock(elapsed: t, width: min(620, layout.size.width - 96))
-            Text("One calm queue for everything that needs you.")
-                .font(.custom("Newsreader", size: 20))
-                .italic()
-                .foregroundStyle(Color.white.opacity(0.72))
-                .multilineTextAlignment(.center)
-                .opacity(ramp(t, 2.1, 2.8))
-        }
-        .frame(width: min(680, layout.size.width - 64))
-        .position(x: layout.center.x, y: layout.size.height * 0.40)
-        .opacity(1 - ramp(t, 4.1, 4.6))
+        .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
         .allowsHitTesting(false)
     }
+}
 
-    private func current(_ t: Double) -> Vignette? {
-        Self.vignettes.first { t >= $0.start && t < $0.end }
+private struct FilmPillView: View {
+    @ObservedObject var pill: FilmPill
+
+    var body: some View {
+        LauncherPillContent(typed: pill.typed, caret: pill.caret, answered: pill.answered)
+            .scaleEffect(pill.pressed ? 0.985 : 1)
     }
+}
 
-    /// The launcher pill: appears at 4.7s and stays until the film ends.
-    /// Grows into a card for the summary vignette.
-    @ViewBuilder
-    private func launcherPill(_ t: Double) -> some View {
-        let lastEnd = Self.vignettes.last?.end ?? 20
-        let show = window(t, 4.7, lastEnd + 0.6, fadeIn: 0.45, fadeOut: 0.5)
-        if show > 0 {
-            let v = current(t)
-            let summary = Self.vignette(.summary)
-            let grow = ramp(t, summary.resultsAt - 0.2, summary.resultsAt + 0.4) * (1 - ramp(t, summary.end - 0.5, summary.end))
-            let height = 58 + 150 * grow
-            let typedText = v.map { typed($0.query, from: $0.typeAt, at: t) } ?? ""
-            let sources = Self.vignette(.sources)
-            let showChipsLabel = v?.kind == .sources && t >= sources.start + 2.1
+/// The answers under the launcher: three cards unfolding 0.16 s apart.
+private struct FilmCardsView: View {
+    let cards: FilmState.Cards
+    let revealed: Int
+    let layout: OnboardingLayout
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 12) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 16))
-                        .foregroundStyle(Color.white.opacity(0.5))
-                    if showChipsLabel {
-                        Text("Telegram · Slack · Gmail · WhatsApp — read-only")
-                            .foregroundStyle(Color.white.opacity(0.75))
-                    } else if !typedText.isEmpty {
-                        Text(typedText).foregroundStyle(Color.white)
-                    } else {
-                        Text("Search or ask anything…").foregroundStyle(Color.white.opacity(0.4))
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "return")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.black.opacity(0.8))
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color.white.opacity(typedText.isEmpty ? 0.15 : 0.95)))
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            switch cards {
+            case .replies:
+                ForEach(0..<3, id: \.self) { i in
+                    if i < revealed { row(i) { ReplyRow(index: i) }.transition(.unfold(reduceMotion: reduceMotion)) }
                 }
-                .font(.custom("Inter", size: 17))
-                .padding(.horizontal, 18)
-                .frame(height: 58)
-
-                if grow > 0.05 {
-                    summaryCard(t, summary)
-                        .opacity(grow)
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 14)
+            case .promises:
+                ForEach(0..<3, id: \.self) { i in
+                    if i < revealed { row(i) { PromiseRow(index: i) }.transition(.unfold(reduceMotion: reduceMotion)) }
                 }
-            }
-            .frame(width: layout.pillWidth, height: height, alignment: .top)
-            .clipped()
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 29, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 29, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-            )
-            .position(x: layout.center.x + (1 - ramp(t, 4.7, 5.4)) * 90, y: layout.pillTop + height / 2)
-            .opacity(show)
-        }
-    }
-
-    /// Rows under the pill for replies / search / tasks.
-    @ViewBuilder
-    private func results(_ v: Vignette, _ t: Double) -> some View {
-        if v.kind == .replies || v.kind == .search || v.kind == .tasks {
-            ForEach(0..<3, id: \.self) { i in
-                let a = v.resultsAt + Double(i) * 0.2
-                let k = ramp(t, a, a + 0.5)
-                let show = window(t, a, v.end, fadeIn: 0.3, fadeOut: 0.3)
-                if show > 0 {
-                    resultRow(v.kind, i, t)
-                        .padding(.horizontal, 22)
-                        .frame(width: layout.pillWidth, height: 52)
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1).padding(.horizontal, 22)
-                        }
-                        .position(x: layout.center.x - (1 - k) * 40, y: layout.pillTop + 58 + 10 + 52 * CGFloat(i) + 26)
-                        .opacity(show)
+            case .digest:
+                if revealed > 0 {
+                    DigestCard(revealed: revealed)
+                        .frame(width: layout.columnWidth, height: 168)
+                        .background(NightPalette.tile.opacity(NightPalette.tileOpacity),
+                                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .position(x: layout.center.x, y: layout.cardsTop + 84)
+                        .transition(.unfold(reduceMotion: reduceMotion))
                 }
             }
         }
+        .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
     }
 
-    @ViewBuilder
-    private func resultRow(_ kind: Vignette.Kind, _ i: Int, _ t: Double) -> some View {
-        switch kind {
-        case .replies:
-            let names = ["Akhil Sharma", "Priya · #design", "Mom"]
-            let previews = [
-                "did you get a chance to look at the invoice?",
-                "can you send the deck before Thursday's review?",
-                "flight timing confirm karna, 6 baje ki hai na?"
-            ]
-            let meta = ["Telegram · 2h", "Slack · 5h", "WhatsApp · 1d"]
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle().fill([Color(hex: 0x2AABEE), Color(hex: 0x611F69), Color(hex: 0x25D366)][i].opacity(0.85))
-                    Text(["A", "P", "M"][i]).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
-                }
-                .frame(width: 24, height: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(names[i]).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.white)
-                    Text(previews[i]).font(.system(size: 12)).foregroundStyle(Color.white.opacity(0.6)).lineLimit(1)
-                }
-                Spacer()
-                Text(meta[i]).font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.45))
-            }
-        case .search:
-            HStack(spacing: 12) {
-                Image(systemName: ["doc.text.fill", "text.bubble.fill", "number"][i])
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.7))
-                    .frame(width: 22)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(["Invoice_Q3_final.pdf", "\"sent the invoice, check the attachment\"", "design › budget"][i])
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color.white)
-                    Text(["Akhil · Telegram · Tue", "Akhil · Telegram · Tue", "Slack · 14 messages"][i])
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.white.opacity(0.5))
-                }
-                Spacer()
-                Circle().fill([Color(hex: 0x2AABEE), Color(hex: 0x2AABEE), Color(hex: 0x611F69)][i]).frame(width: 7, height: 7)
-            }
-        case .tasks:
-            // The third task ticks itself off near the end of the vignette.
-            let done = i == 2 && t >= Self.vignette(.tasks).resultsAt + 1.6
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle().strokeBorder(Color.white.opacity(done ? 0 : 0.45), lineWidth: 1.5)
-                    if done {
-                        Circle().fill(OnboardingBrand.green)
-                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                    }
-                }
-                .frame(width: 20, height: 20)
-                Text(["Send Priya the deck by Thursday", "Book the Delhi flights", "Reply to the landlord about the lease"][i])
-                    .strikethrough(done, color: Color.white.opacity(0.5))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(done ? 0.45 : 1))
-                Spacer()
-                Text(["Thu", "Fri", "today"][i]).font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.45))
-            }
-        default:
-            EmptyView()
-        }
+    private func row<Content: View>(_ i: Int, @ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(.horizontal, 36)
+            .frame(width: layout.columnWidth, height: layout.cardHeight)
+            .background(NightPalette.tile.opacity(NightPalette.tileOpacity),
+                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .position(x: layout.center.x,
+                      y: layout.cardsTop + CGFloat(i) * (layout.cardHeight + layout.cardGap) + layout.cardHeight / 2)
     }
+}
 
-    /// Catch-me-up: the pill grows into a short summary.
-    private func summaryCard(_ t: Double, _ v: Vignette) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Design · this week")
-                .font(.system(size: 11, weight: .semibold))
-                .tracking(0.8)
-                .textCase(.uppercase)
-                .foregroundStyle(Color.white.opacity(0.5))
-            ForEach(0..<3, id: \.self) { i in
-                let a = v.resultsAt + 0.2 + Double(i) * 0.18
-                let k = ramp(t, a, a + 0.4)
-                HStack(alignment: .top, spacing: 10) {
-                    Circle().fill(Color.white.opacity(0.6)).frame(width: 4, height: 4).padding(.top, 6)
-                    Text([
-                        "Budget approved; Priya wants the deck before Thursday's review.",
-                        "Two open threads on the icon set — Sam is waiting on you.",
-                        "Launch moved to the 14th. Nobody has told marketing yet."
-                    ][i])
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.white.opacity(0.85))
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                .opacity(k)
-                .offset(x: (1 - k) * 24)
-            }
-        }
-    }
+private struct ReplyRow: View {
+    let index: Int
 
-    /// Vignette 2: the four sources rise from the bottom edge into the pill.
-    @ViewBuilder
-    private func sourceTiles(_ t: Double) -> some View {
-        ForEach(0..<4, id: \.self) { i in
-            let v = Self.vignette(.sources)
-            let a = v.start + 0.5 + Double(i) * 0.22
-            let k = ramp(t, a, a + 0.95)
-            let show = window(t, a, v.end - 0.1, fadeIn: 0.25, fadeOut: 0.35)
-            if show > 0 {
-                let endX = layout.center.x - layout.pillWidth / 2 + 62 + CGFloat(i) * 30
-                let endY = layout.pillTop + 29
-                // Telegram from the left, Slack from the top, Gmail from the
-                // right, WhatsApp from the bottom.
-                let (startX, startY): (CGFloat, CGFloat) = [
-                    (endX - 220, endY + 40),
-                    (endX - 40, endY - 200),
-                    (endX + 240, endY - 40),
-                    (endX + 40, endY + 200)
-                ][i]
-                sourceGlyph(i)
-                    .frame(width: 44 - 16 * k, height: 44 - 16 * k)
-                    .clipShape(RoundedRectangle(cornerRadius: 12 - 5 * k, style: .continuous))
-                    .shadow(color: .black.opacity(0.3 * (1 - k)), radius: 10, y: 6)
-                    .position(x: startX + (endX - startX) * k, y: startY + (endY - startY) * k)
-                    .opacity(show * (t < v.start + 2.1 ? 1 : 0))
-            }
-        }
-    }
+    private static let rows: [(String, String, String, String, Color, Bool, OnboardingConversationModel.SourceKind)] = [
+        ("Akhil Sharma", "did you get a chance to look at the invoice?", "Telegram · 2h", "AS", OnboardingBrand.indigo, false, .telegram),
+        ("Priya · #design", "can you send the deck before Thursday’s review?", "Slack · 5h", "P", OnboardingBrand.violet, false, .slack),
+        ("Mom", "flight timing confirm karna, 6 baje ki hai na?", "WhatsApp · 1d", "M", OnboardingBrand.peach, true, .whatsapp)
+    ]
 
-    @ViewBuilder
-    private func sourceGlyph(_ i: Int) -> some View {
-        switch i {
-        case 0: BrandSVGGlyph(name: "TelegramGlyph")
-        case 1: ZStack { Color.white; BrandSVGGlyph(name: "SlackGlyph", inset: 8) }
-        case 2: ZStack { Color.white; BrandSVGGlyph(name: "GmailGlyph", inset: 8) }
-        default:
+    var body: some View {
+        let row = Self.rows[index]
+        HStack(spacing: 16) {
             ZStack {
-                Color(hex: 0x25D366)
-                Image(systemName: "message.fill").font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
+                Circle().fill(row.4)
+                Text(row.3)
+                    .font(.custom("Inter", size: 13).weight(.semibold))
+                    .foregroundStyle(row.5 ? NightPalette.ink : .white)
+            }
+            .frame(width: 36, height: 36)
+            .overlay(alignment: .bottomTrailing) { SourceBadge(kind: row.6).offset(x: 6, y: 6) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(row.0)
+                    .font(.custom("Inter", size: 16).weight(.semibold))
+                    .foregroundStyle(Color.white.opacity(0.95))
+                Text(row.1)
+                    .font(.custom("Inter", size: 14))
+                    .foregroundStyle(Color.white.opacity(0.66))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 12)
+            Text(row.2)
+                .font(.custom("Inter", size: 12.5).weight(.medium))
+                .foregroundStyle(Color.white.opacity(0.5))
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, 19)
+        }
+    }
+}
+
+private struct PromiseRow: View {
+    let index: Int
+
+    private static let rows: [(String, String, String, Bool)] = [
+        ("Reply to the landlord about the lease", "Done · you replied Mon 6:10 pm", "Gmail · Mon", true),
+        ("Send Priya the deck by Thursday", "“Sure, I’ll send it before the review” — you, Mon", "Slack · due Thu", false),
+        ("Book the Delhi flights", "“Haan, I’ll book them by Friday” — you, Sun", "WhatsApp · Fri", false)
+    ]
+
+    var body: some View {
+        let row = Self.rows[index]
+        HStack(spacing: 16) {
+            ZStack {
+                if row.3 {
+                    Circle().fill(OnboardingBrand.green)
+                    Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                } else {
+                    Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 1.6)
+                }
+            }
+            .frame(width: 24, height: 24)
+            .padding(.horizontal, 6)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(row.0)
+                    .font(.custom("Inter", size: 16).weight(.semibold))
+                    .strikethrough(row.3, color: Color.white.opacity(0.4))
+                    .foregroundStyle(Color.white.opacity(row.3 ? 0.55 : 0.95))
+                Text(row.1)
+                    .font(.custom("Inter", size: 14))
+                    .foregroundStyle(row.3 ? OnboardingBrand.green.opacity(0.9) : Color.white.opacity(0.62))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 12)
+            Text(row.2)
+                .font(.custom("Inter", size: 12.5).weight(.medium))
+                .foregroundStyle(Color.white.opacity(0.5))
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, 19)
+        }
+    }
+}
+
+private struct DigestCard: View {
+    let revealed: Int
+
+    private static let points = [
+        "Review moved to Thursday 4 pm; Priya wants the deck Wednesday night.",
+        "New palette approved — Arjun is updating the icon set.",
+        "Open question: dark mode in v1? The vote closes Friday."
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                SourceMark(kind: .slack, size: 16)
+                Text("#design · since Monday")
+                    .font(.custom("Inter", size: 12).weight(.semibold))
+                    .tracking(0.6)
+                    .textCase(.uppercase)
+                    .foregroundStyle(Color.white.opacity(0.5))
+            }
+            ForEach(Array(Self.points.enumerated()), id: \.offset) { i, point in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Circle().fill(OnboardingBrand.periwinkle).frame(width: 5, height: 5).offset(y: -3)
+                    Text(point)
+                        .font(.custom("Inter", size: 14.5))
+                        .foregroundStyle(Color.white.opacity(0.88))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .opacity(i < revealed ? 1 : 0)
+                .offset(x: i < revealed ? 0 : 16)
+                .animation(.spring(response: 0.4, dampingFraction: 0.9), value: revealed)
             }
         }
+        .padding(.horizontal, 36)
+        .padding(.vertical, 22)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// A source's real mark on a small disc, ringed in the card colour.
+private struct SourceBadge: View {
+    let kind: OnboardingConversationModel.SourceKind
+
+    var body: some View {
+        ZStack {
+            Circle().fill(NightPalette.tile)
+            switch kind {
+            case .telegram, .whatsapp:
+                SourceMark(kind: kind, size: 18)
+            case .slack, .gmail:
+                Circle().fill(Color.white).frame(width: 18, height: 18)
+                SourceMark(kind: kind, size: 12)
+            }
+        }
+        .frame(width: 23, height: 23)
     }
 }
 
 // MARK: - Root
 
-/// A quiet backdrop, product introduction, and setup cards.
+/// The stage: the night over the desktop, the voice panel and its light,
+/// the film or setup in front, and Pidgy above it all.
 struct OnboardingRootView: View {
-    @ObservedObject var model: OnboardingConversationModel
-    @ObservedObject var scene: OnboardingSceneState
+    @ObservedObject var stage: OnboardingStage
+    let model: OnboardingConversationModel
+    let pigeon: PigeonActor
     let layout: OnboardingLayout
     let onSkip: () -> Void
-    /// Click on the empty stage — step out, keep progress.
+    /// Click on the night during setup — step out, keep progress.
     let onDismiss: () -> Void
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            // Keep the stage quiet so the product and setup copy lead.
-            ZStack {
-                FrostedBackdrop()
-                Color(hex: 0x070912).opacity(0.62)
-            }
-            .opacity(scene.backdropOpacity)
-            .ignoresSafeArea()
-            .contentShape(Rectangle())
-            .onTapGesture { onDismiss() }
+            NightBackdrop(size: layout.size)
+                .opacity(stage.night)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if stage.phase == .film { onSkip() } else { onDismiss() }
+                }
 
-            switch scene.phase {
+            VoicePanelView(panel: stage.panel, light: stage.light)
+
+            switch stage.phase {
             case .film:
-                OnboardingFilmView(scene: scene, layout: layout, onSkip: onSkip)
-                    .transition(.opacity)
-            case .cards:
-                Color.black.opacity(0.28)
-                    .ignoresSafeArea()
-                    .opacity(scene.backdropOpacity)
-                    .allowsHitTesting(false)
-                OnboardingCardView(model: model, layout: layout)
-                    .transition(.opacity.combined(with: .offset(y: 8)))
+                OnboardingFilmView(film: stage.film, pill: stage.pill, layout: layout)
+            case .setup:
+                OnboardingCardView(model: model, layout: layout, light: stage.light, handoffFromFilm: stage.handoff)
             }
 
+            PigeonSprite(pigeon: pigeon)
+
+            StageCorner(stage: stage, onSkip: onSkip, onDismiss: onDismiss)
+                .frame(width: layout.size.width, height: layout.size.height, alignment: .topTrailing)
         }
         .frame(width: layout.size.width, height: layout.size.height)
-        .overlay(alignment: .topTrailing) {
-            Button(action: onDismiss) {
-                Label("Finish later", systemImage: "xmark")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.8))
-                    .padding(12)
-            }
-            .buttonStyle(.plain)
-            .padding(24)
-            .help("Hide setup and keep your progress")
-        }
-        .animation(.easeInOut(duration: 0.8), value: scene.phase)
+        .environment(\.colorScheme, .dark)
     }
 }
 
-// MARK: - Frosted backdrop
+/// Skip intro / Finish later and the sound toggle, top right.
+private struct StageCorner: View {
+    @ObservedObject var stage: OnboardingStage
+    @ObservedObject private var sound = OnboardingSound.shared
+    let onSkip: () -> Void
+    let onDismiss: () -> Void
 
-/// Behind-window blur of whatever is on screen. The stage is the desktop.
-struct FrostedBackdrop: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .underWindowBackground
-        view.blendingMode = .behindWindow
-        view.state = .active
-        view.isEmphasized = true
-        view.appearance = NSAppearance(named: .darkAqua)
-        return view
+    var body: some View {
+        HStack(spacing: 14) {
+            Button(action: stage.phase == .film ? onSkip : onDismiss) {
+                Text(stage.phase == .film ? "Skip intro" : "Finish later")
+                    .font(.custom("Inter", size: 12).weight(.medium))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                    .contentTransition(.opacity)
+                    .frame(width: 106, height: 30)
+                    .background(NightPalette.tile.opacity(0.92), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .help(stage.phase == .film ? "Skip to setup" : "Hide setup and keep your progress")
+            .animation(.easeInOut(duration: 0.25), value: stage.phase)
+
+            Button { sound.toggleMute() } label: {
+                Image(systemName: sound.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.88))
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 30, height: 30)
+                    .background(NightPalette.tile.opacity(0.92), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .help(sound.isMuted ? "Turn sound on" : "Mute")
+            .accessibilityLabel(sound.isMuted ? "Turn sound on" : "Mute sound")
+        }
+        .padding(.top, 40)
+        .padding(.trailing, 48)
+        .opacity(stage.chrome)
+    }
+}
+
+// MARK: - Transitions
+
+private struct Unfold: ViewModifier {
+    let opacity: Double
+    let offset: CGFloat
+    let scale: CGFloat
+
+    func body(content: Content) -> some View {
+        content.scaleEffect(scale, anchor: .top).offset(y: offset).opacity(opacity)
+    }
+}
+
+extension AnyTransition {
+    /// Unfolds downward out of whatever is above it.
+    static func unfold(reduceMotion: Bool) -> AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .modifier(active: Unfold(opacity: 0, offset: -12, scale: 0.97),
+                                 identity: Unfold(opacity: 1, offset: 0, scale: 1))
+                .animation(.spring(response: 0.35, dampingFraction: 0.85)),
+            removal: .exitDown(reduceMotion: false)
+        )
     }
 
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+    /// Leaves downward, quickly.
+    static func exitDown(reduceMotion: Bool) -> AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .modifier(active: Unfold(opacity: 0, offset: 6, scale: 1), identity: Unfold(opacity: 1, offset: 0, scale: 1))
+            .animation(.timingCurve(0.3, 0, 0.2, 1, duration: 0.18))
+    }
 }

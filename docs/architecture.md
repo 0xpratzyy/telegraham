@@ -1,9 +1,10 @@
 # Pidgy Architecture
 
-Last updated: 2026-07-21 (post context-layer refactor, commit `b963b7a`)
+Last updated: 2026-11-28 (local Claude Code / Codex engine, agent-session and X sources)
 
-Pidgy is a local-first macOS app for operating Telegram relationship context
-without turning Telegram into a full CRM. The launcher is the fastest query
+Pidgy is a local-first macOS task hub. It reads Telegram, Slack, Gmail,
+WhatsApp, X DMs and the user's own Claude Code / Codex sessions, and turns
+them into one list of tasks and replies, without becoming a full CRM. The launcher is the fastest query
 surface; the dashboard is the operating surface for replies, tasks, topics,
 and people.
 
@@ -24,7 +25,10 @@ Pidgy" chat answers from the same store.
 ```mermaid
 flowchart TD
     A["TDLib / Telegram"] --> B["TelegramService"]
+    S["Slack · Gmail · WhatsApp · X · Claude Code / Codex sessions"] --> SA["SourceAdapters → SourceSyncCoordinator"]
     B --> C["SQLite (messages, FTS, embeddings)"]
+    SA --> C
+    L["Local Claude Code / Codex CLI"] -.-> X
     C --> X["FactExtractionCoordinator"]
     X --> Y["facts + entity_summaries"]
     Y --> T["TaskIndexCoordinator (Tasks view)"]
@@ -96,6 +100,37 @@ Storage rules:
 - Search-time networking is an anti-goal; the launcher searches local state.
 - `RateLimiter` is the only flood-safety boundary for TDLib calls, with a
   fast lane for user-facing downloads (avatars) over background work (OCR).
+
+## 2b. Other Sources (SourceAdapter)
+
+Non-Telegram sources implement `SourceAdapter` and sync through
+`SourceSyncCoordinator` into `source_conversations` / messages, exposed to
+the rest of the app by `LocalCanonicalSourceService` (registered by
+`IntegrationConnectionStore`). All are read-only; auth is always the
+provider's own OAuth with a bundled client id, never a user-pasted token.
+
+- **Gmail** (`Sources/Integrations/Gmail*`) — Google OAuth, `gmail.readonly`.
+- **Slack** (`Sources/Slack/`) — Slack OAuth (PKCE, loopback).
+- **WhatsApp** — read-only linked device via the Go bridge, or export import.
+- **X DMs** (`Sources/X/`) — OAuth 2.0 PKCE (`dm.read tweet.read users.read
+  offline.access`), client id from `PIDGY_X_CLIENT_ID`. X bills per DM event
+  read, so the first sync is capped at 30 days / 1,000 events and later syncs
+  stop at the first already-seen event.
+- **Claude Code / Codex sessions** (`Sources/Integrations/AgentSessions/`) —
+  local files, no auth, an enable toggle per agent. Reads
+  `~/.claude/projects/**/*.jsonl` (titles + archived flag from the Claude
+  desktop app's `claude-code-sessions/**/local_*.json`) and
+  `~/.codex/sessions/**/rollout-*.jsonl` (+ `session_index.jsonl` titles).
+  Only human turns and the agent's final reply per turn are kept — no tool
+  calls/results, sidechains, meta records, scheduled tasks, Pidgy's own calls,
+  or other apps' scripted runs (`sdk-cli`, `codex_exec`). Incremental by
+  per-file mtime/size; first sync covers 14 days; an FSEvents watcher syncs
+  ~30 s after activity. `AgentSessionPrompt` adds agent rules to fact
+  extraction for these sources only: the user's ask → `owes_me` (agent
+  working), the agent waiting on the user → `i_owe`·reply (Reply queue), an
+  explicit hand-off → `i_owe`·action (Tasks), a reported finish closes the
+  ask. "Open session" resumes it in Terminal (`claude --resume` /
+  `codex resume`).
 
 ## 3. Context Layer (Facts) — the core
 
@@ -176,19 +211,51 @@ dashboard entry), `LauncherSupport` (preview resolver, onboarding handoff),
 `SearchCoordinator` (orchestration boundary — engine heuristics live in
 engines, not the view).
 
-Onboarding: `Sources/Onboarding/` — the existing product introduction leads
-into a quiet setup column with a compact Pidgy mark and three-stage progress.
-`OnboardingModel` holds the tested step graph and resumable window session.
-`OnboardingCardView` presents sources, optional AI, then shortcut/login setup.
+Onboarding: `Sources/Onboarding/` — a full-screen "night" stage: the user's
+desktop under the system full-screen blur, forced dark and tinted down
+(`OnboardingNight`). Pidgy speaks from one near-black voice panel whose
+bottom edge carries the only light; `VoiceLight` animates that light from a
+few numbers (it follows the caret while you type, breathes while something
+is checked, sweeps under each spoken line, flares teal on success and warm
+on an error) and `VoicePanelCanvas` draws glass and light in one Canvas
+that only redraws while those numbers animate. A short film
+(`OnboardingFilmView`, cue sheet in the window controller's `playFilm`) has
+a flock write the wordmark (`OnboardingFlock`, set from Newsreader's
+outlines so Pidgy can land exactly on the dotless i), draws the light under
+the tagline, grows it into the panel and answers three real questions;
+every beat is a state change SwiftUI animates, not a per-frame timeline.
+The film's launcher becomes setup's first tile. `OnboardingHero` is the
+pure, unit-tested geometry: five flat tiles (one material, so overlaps read
+as one shape) with stable identities, rearranged per step — CTA, field and
+return bead, four source droplets with the real brand marks, a QR tile the
+others melt into, AI choices, keycaps that melt back into the launcher, a
+login card, "Open Pidgy". `OnboardingCardView` renders it with the heading
+and sub-line inside the panel and quiet links underneath.
+`OnboardingPigeon` + `OnboardingPigeonArt` are the solid Pidgy: it perches on
+the panel, looks at what you're doing, hops on success, and at the end the
+panel folds into its light, the bird flies into the menu bar item and the
+night lifts. Clicking the night (away from the controls) steps out of setup
+with progress kept; Pidgy's own windows hide while setup is up.
+`OnboardingSound` plays original synthesized cues
+(`scripts/generate_onboarding_sounds.py`), on by default with a mute button,
+starting muted when macOS UI sounds are off. `OnboardingModel` holds the
+tested step graph, the state machine, the film's cue sheet, and the
+resumable window session.
 All four source types remain discoverable; unavailable connections explain
 that state. A source connection never advances or closes setup on its own.
-Sources and AI can be deferred explicitly; returning to API-key setup clears
-sensitive input. ChatGPT authorization restores the same setup stage.
-The shortcut is taught by pressing ⌘⇧T. Launch at login is opt-in. The final
-screen distinguishes connected sources, background sync, and deferred AI.
+The AI step shows two tiles, Claude Code and Codex, from what
+`AIService.refreshEngineStatus()` finds (re-checked every few seconds while
+the step is up): Use (signed in), Sign in (opens Terminal on `claude auth
+login` / `codex login`), or Get (install page). There is no key entry.
+Sources and AI can be deferred explicitly.
+The shortcut is taught by pressing ⌘⇧T. Launch at login is opt-in.
 Completed setup does not require Telegram credentials to open the dashboard,
 so Slack/Gmail/WhatsApp-only users are not sent back through onboarding.
 The introduction remains skippable, and Finish later retains session progress.
+Debug builds accept `PIDGY_ONBOARDING_REPLAY=1` or
+`PIDGY_ONBOARDING_STEP=<step>` (passed through by `script/build_and_run.sh`)
+to review any screen; `PIDGY_ONBOARDING_SNAPSHOTS` makes the review tests
+export every setup screen (two screen sizes) and the film's keyframes.
 
 
 **Accounts (Clerk)**: `Sources/Account/AccountService` wraps ClerkKit —
@@ -218,16 +285,38 @@ nodes/edges) for the People page. Deliberately kept as supporting context;
 not a query-execution path. (Known debt: its rebuild loop is timer-driven —
 issue #61.)
 
-## 7. AI Cost And Model Routing
+## 7. AI Engine: The User's Own Claude Code / Codex
 
-- All managed-plan calls go through the Cloudflare AI proxy
-  (`infra/ai-proxy/`, Vertex path for Gemini). BYOK users hit their own
-  provider directly. The optional local OSS ChatGPT provider uses public
-  Responses requests and records plan usage without assigning an API dollar price.
-- Every call is tagged with an `AIRequestKind` (fact extraction, answer
-  engine, planner, semantic search, summaries…) for per-stage metering and
-  per-stage model routing (`AppConstants.AI.managedModelOverride`).
-  Legacy kinds are retained so historical usage logs still decode.
+Files: `Sources/AI/LocalAgent/` — `LocalAgent.swift` (kinds, settings,
+binary discovery, sign-in probe, process runner, `LocalAgentGate`,
+Terminal handoff) and `LocalAgentProvider.swift` (the only `AIProvider`).
+
+- Pidgy holds **no AI credential**. Every call runs the CLI the user already
+  signed in to, so it rides their Claude or ChatGPT subscription. There is
+  no BYOK, no managed proxy AI, no ChatGPT OAuth, no TypeSafe, and no
+  billing gate; `LegacyAICredentialCleanup` wipes keys older builds stored.
+- Discovery: Preferences override → cached path → well-known install dirs →
+  login shell (`zsh -lc 'command -v …'`). Sign-in: `claude auth status`
+  (JSON) and `codex login status`. On first launch the first ready engine is
+  chosen (Claude Code, then Codex); Preferences → AI switches or turns it off.
+- Claude: `claude -p --output-format json --tools "" --disable-slash-commands
+  --no-session-persistence --strict-mcp-config --setting-sources ""
+  --settings {"disableAllHooks":true} --system-prompt …`, user text on stdin.
+  Codex: `codex exec --ephemeral --skip-git-repo-check --ignore-user-config
+  --ignore-rules -s read-only --json -o <file> -`. Both run in an empty temp
+  dir with API-key env vars stripped and `CLAUDE_CODE_ENTRYPOINT` /
+  `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` = `pidgy`, and never write session
+  files — so the agent-session source can never read Pidgy's own calls.
+- Routing per `AIRequestKind`: background kinds (extraction, folds,
+  classification, profiles) use the fast model (Claude `haiku`, Codex default
+  at low effort); Ask Pidgy and summaries use the chat model (Claude `sonnet`,
+  Codex at medium effort). Both are editable in Preferences.
+- `LocalAgentGate`: at most two background calls at once (fact extraction's
+  `maxConcurrentChats` matches); interactive calls skip the queue. A usage-
+  limit error from the CLI pauses all AI until the reported reset (30 min
+  default) instead of hammering the user's plan.
+- Usage is still metered per `AIRequestKind` in `AIUsageStore` (tokens and
+  requests; no dollar price for subscription plans).
 - Fold + extraction frequency is throttled (accumulation thresholds,
   windowed crawls, parallel chat crawl with sequential windows per chat).
 
@@ -235,10 +324,10 @@ issue #61.)
 
 `./scripts/test.sh` runs the offline Python and routing checks, Node invite
 smoke tests, Go bridge tests/vet, and the complete XCTest suite. Tests use mock
-providers and temporary stores; live benchmarks are opt-in. The ChatGPT plan
-provider additionally tests PKCE/state, signed identity verification, token
-rotation, revocation, and streamed completion/failure handling. See
-[ChatGPT sign-in](chatgpt-sign-in.md). Source builds use no bundled credentials.
+providers and temporary stores; live benchmarks are opt-in. `LocalAgentTests`
+cover CLI reply/usage/limit parsing, sign-in detection, env stripping and the
+gate; the test `AIService` initializer never spawns the real CLIs.
+Source builds use no bundled credentials.
 
 ## 9. Current Direction
 

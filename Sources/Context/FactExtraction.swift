@@ -510,8 +510,12 @@ enum FactExtractionPrompt {
             sourceGuidance = "Source: Slack. Apply DM versus group/channel addressing rules using the conversation type below."
         case .whatsapp:
             sourceGuidance = "Source: WhatsApp. Apply one-to-one versus group addressing rules using the conversation type below."
+        case .x:
+            sourceGuidance = "Source: X (Twitter) direct messages. Apply one-to-one versus group addressing rules using the conversation type below. Cold outreach, promotions, and follow-for-follow spam do not create reply debt."
         case .telegram:
             sourceGuidance = "Source: Telegram."
+        case .claudeCode, .codex:
+            sourceGuidance = AgentSessionPrompt.guidance(for: sourceKind)
         }
         return """
 
@@ -530,7 +534,9 @@ enum FactExtractionPrompt {
         switch sourceKind {
         case .gmail: return "Email thread"
         case .whatsapp: return "WhatsApp conversation"
-        case .telegram, .slack: return fallback
+        case .claudeCode: return "Claude Code agent session"
+        case .codex: return "Codex agent session"
+        case .telegram, .slack, .x: return fallback
         }
     }
 }

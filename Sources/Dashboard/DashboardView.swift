@@ -21,6 +21,9 @@ enum DashboardSourceScope: String, CaseIterable, Identifiable, Hashable {
     case gmail
     case slack
     case whatsapp
+    case x
+    case claudeCode
+    case codex
 
     var id: String { rawValue }
 
@@ -30,6 +33,9 @@ enum DashboardSourceScope: String, CaseIterable, Identifiable, Hashable {
         case .gmail: self = .gmail
         case .slack: self = .slack
         case .whatsapp: self = .whatsapp
+        case .x: self = .x
+        case .claudeCode: self = .claudeCode
+        case .codex: self = .codex
         }
     }
 
@@ -40,6 +46,9 @@ enum DashboardSourceScope: String, CaseIterable, Identifiable, Hashable {
         case .gmail: return .gmail
         case .slack: return .slack
         case .whatsapp: return .whatsapp
+        case .x: return .x
+        case .claudeCode: return .claudeCode
+        case .codex: return .codex
         }
     }
 

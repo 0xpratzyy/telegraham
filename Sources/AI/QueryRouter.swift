@@ -4,7 +4,6 @@ import Foundation
 @MainActor
 final class QueryRouter: ObservableObject {
     private var aiProvider: AIProvider
-    private var typeSafeClient: TypeSafeClient?
     private(set) var lastPlannerSource = "local"
     private let queryInterpreter: QueryInterpreting
     /// Planner results memoized per normalized query — retyping or re-running
@@ -21,11 +20,6 @@ final class QueryRouter: ObservableObject {
 
     func updateProvider(_ provider: AIProvider) {
         self.aiProvider = provider
-        planCache.removeAll()
-    }
-
-    func updateTypeSafe(_ client: TypeSafeClient?) {
-        typeSafeClient = client
         planCache.removeAll()
     }
 
@@ -54,22 +48,8 @@ final class QueryRouter: ObservableObject {
         }
 
         do {
-            let plan: QueryPlannerResultDTO
-            var fastPlan: QueryPlannerResultDTO?
-            if let typeSafeClient {
-                do { fastPlan = try await typeSafeClient.planQuery(query: query, activeFilter: activeFilter, base: baseSpec) }
-                catch is CancellationError { return baseSpec }
-                catch let error as URLError where error.code == .cancelled { return baseSpec }
-                catch { /* Preserve the existing planner on provider failure. */ }
-            }
-            try Task.checkCancellation()
-            if let fastPlan {
-                plan = fastPlan
-                lastPlannerSource = "typesafe"
-            } else {
-                lastPlannerSource = typeSafeClient == nil ? "text" : "fallback"
-                plan = try await aiProvider.planQuery(query: query, activeFilter: activeFilter, deterministicSpec: baseSpec)
-            }
+            lastPlannerSource = "text"
+            let plan = try await aiProvider.planQuery(query: query, activeFilter: activeFilter, deterministicSpec: baseSpec)
             planCache[cacheKey] = (plan, Date())
             if planCache.count > 60 {
                 let cutoff = Date().addingTimeInterval(-planCacheTTL)

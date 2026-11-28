@@ -32,6 +32,12 @@ launch_app() {
   if [[ -n "${PIDGY_DASHBOARD_ON_LAUNCH:-}" ]]; then
     open_args+=(--env "PIDGY_DASHBOARD_ON_LAUNCH=$PIDGY_DASHBOARD_ON_LAUNCH")
   fi
+  # Debug onboarding review: PIDGY_ONBOARDING_REPLAY=1 or PIDGY_ONBOARDING_STEP=sources
+  for name in PIDGY_ONBOARDING_REPLAY PIDGY_ONBOARDING_STEP; do
+    if [[ -n "${!name:-}" ]]; then
+      open_args+=(--env "$name=${!name}")
+    fi
+  done
   /usr/bin/open "${open_args[@]}" "$APP_BUNDLE"
 }
 

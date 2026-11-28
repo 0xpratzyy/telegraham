@@ -51,6 +51,8 @@ struct CanonicalConversation: Identifiable, Sendable, Equatable {
     let updatedAt: Date?
     let unreadCount: Int
     let avatarURL: String?
+    /// Source-side archive state (e.g. an archived Claude desktop session).
+    let isArchived: Bool
 
     init(
         id: String,
@@ -61,7 +63,8 @@ struct CanonicalConversation: Identifiable, Sendable, Equatable {
         title: String,
         updatedAt: Date?,
         unreadCount: Int = 0,
-        avatarURL: String? = nil
+        avatarURL: String? = nil,
+        isArchived: Bool = false
     ) {
         self.id = id
         self.accountID = accountID
@@ -72,6 +75,7 @@ struct CanonicalConversation: Identifiable, Sendable, Equatable {
         self.updatedAt = updatedAt
         self.unreadCount = max(0, unreadCount)
         self.avatarURL = avatarURL
+        self.isArchived = isArchived
     }
 }
 

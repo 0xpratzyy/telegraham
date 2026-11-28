@@ -284,24 +284,20 @@ struct SemanticSearchResult: Identifiable {
 
 struct AIProviderConfig {
     let providerType: ProviderType
-    let apiKey: String
     let model: String
-    /// BYOK custom OpenAI-compatible endpoint (Gemini/xAI/Groq/OpenRouter/
-    /// custom). nil → the provider's default (api.openai.com for `.openai`).
-    var baseURL: URL? = nil
 
+    /// Which AI engine runs Pidgy. Only the user's own local coding agents —
+    /// Pidgy holds no AI credentials.
     enum ProviderType: String, CaseIterable, Sendable {
-        case claude = "Claude"
-        case openai = "OpenAI"
-        case chatgpt = "ChatGPT"
+        case claudeCode = "ClaudeCode"
+        case codex = "Codex"
         case none = "None"
 
-        var defaultModel: String {
+        var agent: LocalAgentKind? {
             switch self {
-            case .claude: return AppConstants.AI.defaultClaudeModel
-            case .openai: return AppConstants.AI.defaultOpenAIModel
-            case .chatgpt: return ""
-            case .none: return ""
+            case .claudeCode: return .claudeCode
+            case .codex: return .codex
+            case .none: return nil
             }
         }
     }

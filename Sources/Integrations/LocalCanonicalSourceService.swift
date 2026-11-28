@@ -67,7 +67,9 @@ final class LocalCanonicalSourceService: ObservableObject, MessageSource {
                 lastMessage: latest,
                 memberCount: nil,
                 order: Int64((conversation.updatedAt ?? latest?.date ?? .distantPast).timeIntervalSince1970),
-                isInMainList: true,
+                // Source-archived conversations (e.g. an archived Claude
+                // desktop session) leave every main-list view.
+                isInMainList: !conversation.isArchived,
                 smallPhotoFileId: nil,
                 source: sourceID,
                 avatarURL: conversation.avatarURL

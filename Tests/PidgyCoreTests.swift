@@ -69,9 +69,8 @@ final class PidgyCoreTests: XCTestCase {
         try await super.tearDown()
     }
 
-    func testFactExtractionManagedAIUsesBoundedConcurrency() {
-        XCTAssertEqual(FactExtractionRuntimePolicy.maxConcurrentChats(isManagedAI: true), 1)
-        XCTAssertEqual(FactExtractionRuntimePolicy.maxConcurrentChats(isManagedAI: false), 10)
+    func testFactExtractionConcurrencyMatchesTheLocalEngineGate() {
+        XCTAssertEqual(FactExtractionRuntimePolicy.maxConcurrentChats, 2)
     }
 
     func testFactExtractionBotGateFailsClosedForUnknownTelegramPrivateChats() {
@@ -139,7 +138,7 @@ final class PidgyCoreTests: XCTestCase {
             let provider = CountingFactExtractionProvider()
             let firstService = AIService(
                 testingProvider: provider,
-                providerType: .openai,
+                providerType: .claudeCode,
                 providerModel: "cache-test-model"
             )
             let chat = self.makeChat(
@@ -174,7 +173,7 @@ final class PidgyCoreTests: XCTestCase {
             await DatabaseManager.shared.initialize()
             let restartedService = AIService(
                 testingProvider: provider,
-                providerType: .openai,
+                providerType: .claudeCode,
                 providerModel: "cache-test-model"
             )
             _ = try await restartedService.extractFacts(
@@ -4161,7 +4160,12 @@ final class PidgyCoreTests: XCTestCase {
                 .slackTeamId,
                 .slackTeamName,
                 .slackAuthedUserId,
-                .slackTokenExpiry
+                .slackTokenExpiry,
+                .xAccessToken,
+                .xRefreshToken,
+                .xTokenExpiry,
+                .xUserId,
+                .xUsername
             ])
         )
         XCTAssertEqual(
@@ -4178,6 +4182,7 @@ final class PidgyCoreTests: XCTestCase {
                 AppConstants.Preferences.inviteRegisteredKey,
                 AppConstants.Preferences.inviteCodesCacheKey,
                 AppConstants.Preferences.inviteReferralsKey,
+                "pidgy.ai.engine",
                 // Legacy-pipeline keys swept as raw strings so old installs
                 // reset cleanly.
                 "dashboardTaskTriageContextVersion",
@@ -4420,7 +4425,7 @@ final class PidgyCoreTests: XCTestCase {
     @MainActor
     func testSearchCoordinatorShowsImmediateSummaryLoadingStateForDeterministicSummaryPrompt() {
         let aiService = AIService()
-        aiService.configure(type: .none, apiKey: "")
+        aiService.configure(type: .none, persist: false)
         let coordinator = SearchCoordinator()
         let telegramService = TestTelegramService(scoredHits: [], vectorHits: [])
 
@@ -4552,25 +4557,6 @@ final class PidgyCoreTests: XCTestCase {
         XCTAssertEqual(resolved.family, .topicSearch)
         XCTAssertEqual(resolved.preferredEngine, .semanticRetrieval)
         XCTAssertNil(resolved.plannerHints)
-    }
-
-    @MainActor
-    func testAIServicePersistsProviderScopedKeysWithoutResettingOnNone() async throws {
-        let service = AIService()
-        service.configure(type: .openai, apiKey: "sk-openai", model: nil)
-        service.configure(type: .claude, apiKey: "sk-claude", model: "claude-custom")
-        service.configure(type: .none, apiKey: "", model: nil)
-
-        let reloaded = AIService()
-        XCTAssertEqual(reloaded.providerType, .none)
-
-        let openAI = try XCTUnwrap(reloaded.persistedConfiguration(for: .openai))
-        XCTAssertEqual(openAI.apiKey, "sk-openai")
-        XCTAssertEqual(openAI.model, AppConstants.AI.defaultOpenAIModel)
-
-        let claude = try XCTUnwrap(reloaded.persistedConfiguration(for: .claude))
-        XCTAssertEqual(claude.apiKey, "sk-claude")
-        XCTAssertEqual(claude.model, "claude-custom")
     }
 
     func testKeychainManagerUsesNativeKeychainForAISecretsWhenForcedForTesting() throws {
@@ -4748,7 +4734,7 @@ final class PidgyCoreTests: XCTestCase {
                 vectorHits: []
             )
             let aiService = AIService()
-            aiService.configure(type: .none, apiKey: "")
+            aiService.configure(type: .none, persist: false)
 
             let execution = await SummaryEngine.shared.search(
                 query: querySpec,
@@ -4841,7 +4827,7 @@ final class PidgyCoreTests: XCTestCase {
                 vectorHits: []
             )
             let aiService = AIService()
-            aiService.configure(type: .none, apiKey: "")
+            aiService.configure(type: .none, persist: false)
 
             let execution = await SummaryEngine.shared.search(
                 query: querySpec,
@@ -4933,7 +4919,7 @@ final class PidgyCoreTests: XCTestCase {
                 vectorHits: []
             )
             let aiService = AIService()
-            aiService.configure(type: .none, apiKey: "")
+            aiService.configure(type: .none, persist: false)
 
             let execution = await SummaryEngine.shared.search(
                 query: querySpec,
@@ -5030,7 +5016,7 @@ final class PidgyCoreTests: XCTestCase {
 
             let telegramService = TestTelegramService(scoredHits: [], vectorHits: [])
             let aiService = AIService()
-            aiService.configure(type: .none, apiKey: "")
+            aiService.configure(type: .none, persist: false)
 
             let execution = await SummaryEngine.shared.search(
                 query: querySpec,
@@ -5162,7 +5148,7 @@ final class PidgyCoreTests: XCTestCase {
 
             let telegramService = TestTelegramService(scoredHits: [], vectorHits: [])
             let aiService = AIService()
-            aiService.configure(type: .none, apiKey: "")
+            aiService.configure(type: .none, persist: false)
 
             let execution = await SummaryEngine.shared.search(
                 query: querySpec,
@@ -5322,7 +5308,7 @@ final class PidgyCoreTests: XCTestCase {
                     vectorHits: []
                 )
                 let aiService = AIService()
-                aiService.configure(type: .none, apiKey: "")
+                aiService.configure(type: .none, persist: false)
 
                 let execution = await SummaryEngine.shared.search(
                     query: querySpec,
@@ -5474,7 +5460,7 @@ final class PidgyCoreTests: XCTestCase {
                 vectorHits: []
             )
             let aiService = AIService()
-            aiService.configure(type: .none, apiKey: "")
+            aiService.configure(type: .none, persist: false)
 
             let execution = await SummaryEngine.shared.search(
                 query: querySpec,
@@ -5658,7 +5644,7 @@ final class PidgyCoreTests: XCTestCase {
                 vectorHits: []
             )
             let aiService = AIService()
-            aiService.configure(type: .none, apiKey: "")
+            aiService.configure(type: .none, persist: false)
 
             let execution = await SummaryEngine.shared.search(
                 query: querySpec,
@@ -5827,7 +5813,7 @@ final class PidgyCoreTests: XCTestCase {
                 vectorHits: []
             )
             let aiService = AIService()
-            aiService.configure(type: .none, apiKey: "")
+            aiService.configure(type: .none, persist: false)
 
             let execution = await SummaryEngine.shared.search(
                 query: querySpec,
@@ -5925,7 +5911,7 @@ final class PidgyCoreTests: XCTestCase {
                 vectorHits: []
             )
             let aiService = AIService()
-            aiService.configure(type: .none, apiKey: "")
+            aiService.configure(type: .none, persist: false)
 
             let execution = await SummaryEngine.shared.search(
                 query: querySpec,
@@ -6031,7 +6017,7 @@ final class PidgyCoreTests: XCTestCase {
                 vectorHits: []
             )
             let aiService = AIService()
-            aiService.configure(type: .none, apiKey: "")
+            aiService.configure(type: .none, persist: false)
 
             let execution = await SummaryEngine.shared.search(
                 query: querySpec,
@@ -6157,7 +6143,7 @@ final class PidgyCoreTests: XCTestCase {
                 vectorHits: []
             )
             let aiService = AIService()
-            aiService.configure(type: .none, apiKey: "")
+            aiService.configure(type: .none, persist: false)
 
             let execution = await SummaryEngine.shared.search(
                 query: querySpec,
@@ -6222,7 +6208,7 @@ final class PidgyCoreTests: XCTestCase {
             vectorHits: []
         )
         let aiService = AIService()
-        aiService.configure(type: .none, apiKey: "")
+        aiService.configure(type: .none, persist: false)
 
         let coordinator = SearchCoordinator()
         let results = await coordinator.semanticResultsForTesting(
@@ -6298,7 +6284,7 @@ final class PidgyCoreTests: XCTestCase {
             vectorHits: []
         )
         let aiService = AIService()
-        aiService.configure(type: .none, apiKey: "")
+        aiService.configure(type: .none, persist: false)
 
         let coordinator = SearchCoordinator()
         let results = await coordinator.semanticResultsForTesting(
@@ -6365,7 +6351,7 @@ final class PidgyCoreTests: XCTestCase {
             vectorHits: []
         )
         let aiService = AIService()
-        aiService.configure(type: .none, apiKey: "")
+        aiService.configure(type: .none, persist: false)
 
         let coordinator = SearchCoordinator()
         let results = await coordinator.semanticResultsForTesting(
@@ -6441,26 +6427,6 @@ final class PidgyCoreTests: XCTestCase {
 
             XCTAssertEqual(results.first?.message.id, 702)
             XCTAssertTrue(results.first?.outgoingBiasApplied == true)
-        }
-    }
-
-    @MainActor
-    func testPredictiveArchiveFTSFiltersDatesBeforeLimitAndChatScope() async throws {
-        try await withTempDatabase { _ in
-            let now = Date(timeIntervalSince1970: 1_789_640_000)
-            let old = makeRecord(id: 700, chatId: 9004, text: "invoice.pdf unpaid", date: now.addingTimeInterval(-86400), isOutgoing: false)
-            let recent = makeRecord(id: 701, chatId: 9004, text: "invoice.pdf unpaid", date: now, isOutgoing: false)
-            await DatabaseManager.shared.upsertIndexedMessages(chatId: 9004, messages: [old, recent], preferredOldestMessageId: old.id, isSearchReady: true)
-            let range = TimeRangeConstraint(startDate: old.date.addingTimeInterval(-1), endDate: old.date.addingTimeInterval(1), label: "Old")
-            let expression = PredictiveSearch.archiveQuery("find unpaid invoice")
-            let scoped = await DatabaseManager.shared.localSearchFTSRaw(rawFTSQuery: expression, chatIds: [9004], limit: 1, timeRange: range)
-            XCTAssertEqual(scoped.map { $0.message.id }, [700])
-            let all = await DatabaseManager.shared.localSearchFTSRaw(rawFTSQuery: expression, limit: 1, timeRange: range)
-            XCTAssertEqual(all.map { $0.message.id }, [700])
-            let excluded = await DatabaseManager.shared.localSearchFTSRaw(rawFTSQuery: expression, chatIds: [9005], limit: 1, timeRange: range)
-            XCTAssertTrue(excluded.isEmpty)
-            let long = String(repeating: "irrelevant ", count: 100) + "invoice.pdf unpaid"
-            XCTAssertTrue(PredictiveSearch.evidenceSnippet(long, query: "invoice").contains("invoice.pdf"))
         }
     }
 
@@ -6870,61 +6836,6 @@ final class PidgyCoreTests: XCTestCase {
 
 
     // MARK: - AI proxy routing (issue #26)
-
-    func testOpenAIProviderDefaultsToDirectEndpointAndAcceptsOverride() {
-        XCTAssertEqual(
-            OpenAIProvider(apiKey: "sk-test").endpointURL,
-            AppConstants.AI.openAIBaseURL
-        )
-        let proxy = URL(string: "https://pidgy-ai-proxy.example.workers.dev/v1/chat/completions")!
-        XCTAssertEqual(
-            OpenAIProvider(apiKey: "gate-token", endpointURL: proxy).endpointURL,
-            proxy
-        )
-    }
-
-    @MainActor
-    func testAIServiceConfigureThreadsProxyEndpointAndByoClearsIt() {
-        let service = AIService(
-            testingProvider: NoAIProvider(),
-            providerType: .none,
-            providerModel: "",
-            isConfigured: false
-        )
-        let proxy = URL(string: "https://pidgy-ai-proxy.example.workers.dev/v1/chat/completions")!
-
-        // Zero-setup proxy mode: gate token + proxy endpoint, never persisted.
-        service.configure(
-            type: .openai,
-            apiKey: "gate-token",
-            model: nil,
-            persist: false,
-            openAIEndpointURL: proxy
-        )
-        XCTAssertTrue(service.isConfigured)
-        XCTAssertEqual(service.configuredOpenAIEndpointURL, proxy)
-        XCTAssertEqual((service.provider as? OpenAIProvider)?.endpointURL, proxy)
-
-        // BYO key reconfigure goes direct to OpenAI and clears the proxy state.
-        service.configure(type: .openai, apiKey: "sk-byo", model: nil, persist: false)
-        XCTAssertNil(service.configuredOpenAIEndpointURL)
-        XCTAssertEqual(
-            (service.provider as? OpenAIProvider)?.endpointURL,
-            AppConstants.AI.openAIBaseURL
-        )
-
-        // Full reset drops the endpoint with the rest of the config.
-        service.configure(
-            type: .openai,
-            apiKey: "gate-token",
-            model: nil,
-            persist: false,
-            openAIEndpointURL: proxy
-        )
-        service.clearConfigurationState()
-        XCTAssertNil(service.configuredOpenAIEndpointURL)
-        XCTAssertFalse(service.isConfigured)
-    }
 
 
     func testLegacyMessageImportPreservesExistingSQLiteHistory() async throws {
@@ -9157,9 +9068,8 @@ final class OnboardingRoutingTests: XCTestCase {
         )
     }
 
-    func testLaunchAtLoginRoutesToPlanOnlyWhenBillingUIShown() {
-        XCTAssertEqual(OnboardingRouting.afterLaunchAtLogin(showBillingUI: true), .plan)
-        XCTAssertEqual(OnboardingRouting.afterLaunchAtLogin(showBillingUI: false), .done)
+    func testLaunchAtLoginAlwaysFinishesSetup() {
+        XCTAssertEqual(OnboardingRouting.afterLaunchAtLogin(), .done)
     }
 
     func testBackNavigationSkipsGatesThatDoNotApply() {
@@ -9286,30 +9196,12 @@ final class OnboardingInteractionTests: XCTestCase {
         XCTAssertEqual(model.step, .sources)
         XCTAssertEqual(model.heading, "Where do people reach you?")
         XCTAssertTrue(model.inputText.isEmpty)
-        model.configurePreview(step: .byokKey)
-        model.inputText = "private-api-key"
-        model.back()
-        XCTAssertEqual(model.step, .plan)
-        XCTAssertTrue(model.canGoBack)
-        XCTAssertTrue(model.inputText.isEmpty)
-    }
-
-    func testInputRejectsWhitespaceAndChangingProvidersClearsKey() {
-        let model = model()
-        model.configurePreview(step: .byokKey)
-        model.inputText = " \n\t "
-        XCTAssertFalse(model.canSubmitInput)
-        model.inputText = "test-only-key"
-        XCTAssertTrue(model.canSubmitInput)
-        model.setByokProvider(.claude)
-        XCTAssertTrue(model.inputText.isEmpty)
-        XCTAssertEqual(model.byokProvider, .claude)
     }
 
     func testQRHasSourceSpecificHeadingAndBackRestoresSourceList() {
         let model = model()
         model.configurePreview(step: .sources, detail: .telegramQR(link: nil), error: "Test failure")
-        XCTAssertEqual(model.heading, "Connect Telegram")
+        XCTAssertEqual(model.heading, "Scan with Telegram on your phone.")
         model.closeSourceDetail()
         XCTAssertNil(model.sourceDetail)
         XCTAssertNil(model.errorText)
@@ -9398,7 +9290,7 @@ final class OnboardingInteractionTests: XCTestCase {
         for size in [CGSize(width: 800, height: 600), CGSize(width: 1440, height: 900), CGSize(width: 2560, height: 1440)] {
             let layout = OnboardingLayout(size: size)
             XCTAssertLessThanOrEqual(layout.columnWidth, size.width - 64)
-            XCTAssertLessThanOrEqual(layout.columnTop + layout.columnHeight, size.height - 40)
+            XCTAssertLessThanOrEqual(layout.controlsTop + layout.qrSide + 70, size.height)
             XCTAssertGreaterThanOrEqual(layout.qrSide, 160)
         }
     }

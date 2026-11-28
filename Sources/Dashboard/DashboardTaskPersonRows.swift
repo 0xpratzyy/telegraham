@@ -170,8 +170,12 @@ enum DashboardTaskPresentation {
             return "\(actor) needs your attention in Slack\(origin). Next step: \(action). Open Slack for the surrounding conversation."
         case .telegram:
             return "\(actor) needs your attention in Telegram\(origin). Next step: \(action). Open Telegram for the surrounding conversation."
+        case .x:
+            return "\(actor) needs your attention in X\(origin). Next step: \(action). Open X for the surrounding conversation."
         case .whatsapp:
             return "\(actor) needs your attention in WhatsApp\(origin). Next step: \(action). Open WhatsApp for the surrounding conversation."
+        case .claudeCode, .codex:
+            return "\(source.displayName) is waiting on you\(origin). Next step: \(action). Open the session to pick it back up."
         }
     }
 
