@@ -115,6 +115,17 @@ final class AIService: ObservableObject {
         return statuses
     }
 
+    #if DEBUG
+    /// Deterministic onboarding snapshots: pretend these engines were found.
+    func previewEngines(_ statuses: [LocalAgentKind: LocalAgentStatus], selected: LocalAgentKind?) {
+        engineStatuses = statuses
+        if let selected {
+            providerType = selected.providerType
+            isConfigured = true
+        }
+    }
+    #endif
+
     /// The engine paused itself because the subscription hit its usage
     /// limit; nil when running normally.
     func usageLimitPausedUntil() async -> Date? {

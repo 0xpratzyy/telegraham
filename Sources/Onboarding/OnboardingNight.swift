@@ -2,9 +2,9 @@
 //  OnboardingNight.swift
 //  Pidgy
 //
-//  The stage onboarding plays on: the user's desktop goes to night (a heavy
-//  blur, darkened), and Pidgy speaks from one near-black voice panel whose
-//  bottom edge carries the only light. The light listens while you type,
+//  The stage onboarding plays on (the photo and glass look lives in
+//  OnboardingGlass.swift): Pidgy speaks from one frosted glass window whose
+//  bottom edge carries a faint light. The light listens while you type,
 //  breathes while Pidgy thinks, sweeps under each line as it's spoken and
 //  flares when something works.
 //
@@ -54,25 +54,13 @@ enum NightPalette {
 
 // MARK: - Voice type
 
-/// Newsreader at the exact instance the voice uses (weight 440 at its
-/// optical size); lighter than Medium, since light text on dark reads bold.
+/// Fraunces (SOFT 100) at the instance onboarding speaks in. Large sizes
+/// use the 144 optical size; small ones their own. Light-on-dark reads
+/// bold, so the film's lines stay lighter than the setup headline.
 @MainActor
 enum VoiceType {
-    private static let weightAxis = NSNumber(value: 0x7767_6874)   // 'wght'
-    private static let opticalAxis = NSNumber(value: 0x6F70_737A)  // 'opsz'
-    private static var cache: [String: NSFont] = [:]
-
     static func nsFont(_ size: CGFloat, weight: CGFloat = 440) -> NSFont {
-        let key = "\(size)-\(weight)"
-        if let font = cache[key] { return font }
-        PidgyFontRegistrar.registerBundledFonts()
-        guard let base = NSFont(name: "Newsreader16pt-Regular", size: size) else {
-            return .systemFont(ofSize: size)
-        }
-        let axes: [NSNumber: CGFloat] = [weightAxis: weight, opticalAxis: min(72, max(6, size))]
-        let font = NSFont(descriptor: base.fontDescriptor.addingAttributes([.variation: axes]), size: size) ?? base
-        cache[key] = font
-        return font
+        GlassType.headline(size, weight: weight)
     }
 
     static func font(_ size: CGFloat, weight: CGFloat = 440) -> Font {
@@ -84,44 +72,8 @@ enum VoiceType {
             .size().width
     }
 
-    static func tracking(_ size: CGFloat) -> CGFloat { -0.005 * size }
-}
-
-// MARK: - Backdrop
-
-/// The desktop at night: the system's full-screen blur, forced dark, with a
-/// tint that brings even white windows down to near-black and a soft
-/// darkening where the content sits.
-struct NightBackdrop: View {
-    let size: CGSize
-
-    var body: some View {
-        ZStack {
-            NightBlur()
-            Color.black.opacity(0.56)
-            RadialGradient(
-                colors: [Color.black.opacity(0.25), .clear],
-                center: UnitPoint(x: 0.5, y: 0.43),
-                startRadius: 0,
-                endRadius: max(size.width, size.height) * 0.56
-            )
-        }
-        .frame(width: size.width, height: size.height)
-        .accessibilityHidden(true)
-    }
-}
-
-private struct NightBlur: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .fullScreenUI
-        view.blendingMode = .behindWindow
-        view.state = .active
-        view.appearance = NSAppearance(named: .darkAqua)
-        return view
-    }
-
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+    /// Display sizes are set tight (-0.025em); text sizes barely.
+    static func tracking(_ size: CGFloat) -> CGFloat { (size >= 56 ? -0.015 : -0.005) * size }
 }
 
 // MARK: - Light
@@ -379,16 +331,21 @@ final class VoicePanel: ObservableObject {
 struct VoicePanelView: View {
     @ObservedObject var panel: VoicePanel
     @ObservedObject var light: VoiceLight
+    /// The stage's size, so the glass can frost the right part of the photo.
+    let stage: CGSize
 
     var body: some View {
-        VoicePanelCanvas(values: PanelValues(
-            minX: panel.minX, maxX: panel.maxX, height: panel.height, bottom: panel.bottom,
-            lightX: light.x, halfWidth: light.halfWidth, intensity: light.intensity,
-            teal: light.teal, coral: light.coral
-        ))
-        .opacity(panel.opacity)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        ZStack {
+            VoicePanelCanvas(values: PanelValues(
+                minX: panel.minX, maxX: panel.maxX, height: panel.height, bottom: panel.bottom,
+                lightX: light.x, halfWidth: light.halfWidth, intensity: light.intensity,
+                teal: light.teal, coral: light.coral
+            ), stage: stage)
+            .opacity(panel.opacity)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            WindowDots(panel: panel)
+        }
     }
 }
 
@@ -418,6 +375,7 @@ struct PanelValues: VectorArithmetic {
 /// is animating.
 struct VoicePanelCanvas: View, Animatable {
     var values: PanelValues
+    var stage: CGSize = .zero
     var animatableData: PanelValues {
         get { values }
         set { values = newValue }
@@ -439,10 +397,10 @@ struct VoicePanelCanvas: View, Animatable {
         let v = values
         let width = max(0, v.maxX - v.minX)
         // The canvas covers the glass plus the light's bloom on every side.
-        let left = min(v.minX, v.lightX - v.halfWidth * 0.72) - 8
-        let right = max(v.maxX, v.lightX + v.halfWidth * 0.72) + 8
-        let top = v.bottom - max(v.height, 0.6) - 8
-        let bottom = v.bottom + 30
+        let left = min(v.minX, v.lightX - v.halfWidth * 0.72) - 70
+        let right = max(v.maxX, v.lightX + v.halfWidth * 0.72) + 70
+        let top = v.bottom - max(v.height, 0.6) - 60
+        let bottom = v.bottom + 90
         let rect = CGRect(x: left, y: top, width: max(1, right - left), height: max(1, bottom - top))
         Canvas { ctx, _ in
             guard width > 0.5 else { return }
@@ -456,16 +414,40 @@ struct VoicePanelCanvas: View, Animatable {
     private func draw(_ ctx: inout GraphicsContext, values v: PanelValues) {
         let height = max(0.6, v.height)
         let panel = CGRect(x: v.minX, y: v.bottom - height, width: v.maxX - v.minX, height: height)
-        let shape = Path(roundedRect: panel, cornerRadius: min(34, height / 2), style: .continuous)
+        let radius = min(26, height / 2)
+        let shape = Path(roundedRect: panel, cornerRadius: radius, style: .continuous)
         let hw = max(1, v.halfWidth)
         let lit = min(1, max(0, v.intensity))
         let flare = min(1, max(0, (v.intensity - 1) / 0.8))
 
-        // Glass.
-        ctx.fill(shape, with: .color(NightPalette.panel.opacity(0.9)))
+        // Frosted glass: shadow, the blurred photo, tint, a bright top edge.
+        // (While it is only the film's line of light there is no glass.)
+        if height > 6 {
+            ctx.drawLayer { layer in
+                layer.addFilter(.shadow(color: .black.opacity(0.4), radius: 34, x: 0, y: 20))
+                layer.fill(shape, with: .color(.black))
+            }
+            var glass = ctx
+            glass.clip(to: shape)
+            if let image = BackdropPhoto.blurred, stage.width > 0 {
+                glass.draw(glass.resolve(Image(nsImage: image)), in: BackdropPhoto.fillRect(for: image.size, in: stage))
+            }
+            glass.fill(Path(panel), with: .color(GlassPalette.tint.opacity(GlassPalette.tintOpacity)))
+            glass.fill(Path(panel), with: .linearGradient(
+                Gradient(colors: [.white.opacity(0.07), .white.opacity(0)]),
+                startPoint: CGPoint(x: 0, y: panel.minY), endPoint: CGPoint(x: 0, y: panel.maxY)))
+            ctx.stroke(
+                Path(roundedRect: panel.insetBy(dx: 0.5, dy: 0.5), cornerRadius: max(0, radius - 0.5), style: .continuous),
+                with: .linearGradient(
+                    Gradient(stops: [.init(color: .white.opacity(0.38), location: 0), .init(color: .white.opacity(0.13), location: 0.25),
+                                     .init(color: .white.opacity(0.07), location: 1)]),
+                    startPoint: CGPoint(x: 0, y: panel.minY), endPoint: CGPoint(x: 0, y: panel.maxY)),
+                lineWidth: 1)
+        }
 
+        // The light is a faint glow on glass; the film's line is full strength.
         var light = ctx
-        light.opacity = Double(lit)
+        light.opacity = Double(lit) * (height > 6 ? 0.5 : 1)
 
         // The field rising from the edge, inside the glass.
         let field = CGRect(x: panel.minX, y: panel.maxY - Self.rise, width: panel.width, height: Self.rise + 2)
@@ -609,12 +591,16 @@ struct VoiceWords: View {
         var text: String
         var size: CGFloat = 36
         var opacity: Double = 0.96
+        var weight: CGFloat = 600
     }
 
     let lines: [Line]
     var alignment: HorizontalAlignment = .center
     var sub: String?
-    var subColor: Color = Color.white.opacity(0.64)
+    var subColor: Color = GlassPalette.cream.opacity(0.64)
+    /// The sub-line as small monospace caps (setup's caption).
+    var subMono = false
+    var lineGap: CGFloat = 6
     /// Seconds before the first word, so the previous block can leave.
     var delay: Double = 0.2
 
@@ -644,15 +630,16 @@ struct VoiceWords: View {
         let words = lines.map { $0.text.split(separator: " ").map(String.init) }
         let starts = Self.wordStarts(words)
         let total = words.reduce(0) { $0 + $1.count }
-        VStack(alignment: alignment, spacing: 6) {
+        VStack(alignment: alignment, spacing: lineGap) {
             ForEach(Array(lines.enumerated()), id: \.offset) { li, line in
                 HStack(spacing: 0) {
                     ForEach(Array(words[li].enumerated()), id: \.offset) { wi, word in
                         let index = starts[li] + wi
                         Text(wi == words[li].count - 1 ? word : word + " ")
-                            .font(VoiceType.font(line.size))
+                            .font(VoiceType.font(line.size, weight: line.weight))
                             .tracking(VoiceType.tracking(line.size))
-                            .foregroundStyle(Color.white.opacity(line.opacity))
+                            .foregroundStyle(GlassPalette.cream.opacity(line.opacity))
+                            .shadow(color: .black.opacity(line.size >= 56 ? 0.22 : 0), radius: 14, x: 0, y: 2)
                             .modifier(WordReveal(shown: shown || reduceMotion))
                             .animation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1, duration: Self.wordDuration)
                                 .delay(delay + Double(index) * Self.stagger), value: shown)
@@ -661,8 +648,10 @@ struct VoiceWords: View {
                 .fixedSize()
             }
             if let sub {
-                Text(sub)
-                    .font(.custom("Inter", size: 16))
+                Text(subMono ? sub.uppercased() : sub)
+                    .font(subMono ? GlassPalette.mono(12.5, weight: .regular) : GlassPalette.sans(16))
+                    .tracking(subMono ? 1.5 : 0)
+                    .lineSpacing(subMono ? 5 : 0)
                     .foregroundStyle(subColor)
                     .multilineTextAlignment(alignment == .leading ? .leading : .center)
                     .fixedSize(horizontal: false, vertical: true)

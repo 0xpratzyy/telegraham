@@ -95,7 +95,7 @@ final class OnboardingConversationModel: ObservableObject {
     }
 
     enum SourceKind: String, CaseIterable, Identifiable {
-        case telegram, slack, gmail, whatsapp
+        case telegram, slack, gmail, whatsapp, x, agents
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -103,6 +103,8 @@ final class OnboardingConversationModel: ObservableObject {
             case .slack: return "Slack"
             case .gmail: return "Gmail"
             case .whatsapp: return "WhatsApp"
+            case .x: return "X"
+            case .agents: return "Agents"
             }
         }
     }
@@ -149,6 +151,9 @@ final class OnboardingConversationModel: ObservableObject {
     @Published private(set) var statusText: String?
     /// Bumps on every success worth celebrating; the stage's flock startles.
     @Published private(set) var celebrationToken = 0
+    /// Bumped on each good moment (a source connects, the engine is chosen,
+    /// setup finishes): the stage launches a flock.
+    @Published private(set) var flockToken = 0
     /// Re-checks Claude Code / Codex sign-in while the AI step is up, so a
     /// login finished in Terminal shows up without pressing anything.
     private var engineWatchTask: Task<Void, Never>?
@@ -166,12 +171,15 @@ final class OnboardingConversationModel: ObservableObject {
     var slack: SlackConnectionManager { SlackConnectionManager.shared }
     var gmail: GmailConnectionManager { GmailConnectionManager.shared }
     var whatsApp: WhatsAppConnectionManager { WhatsAppConnectionManager.shared }
+    var xDMs: XConnectionManager { XConnectionManager.shared }
+    var agentSessions: AgentSessionConnectionManager { AgentSessionConnectionManager.shared }
 
     init(telegramService: TelegramService, aiService: AIService, pigeon: PigeonActor, observeServices: Bool = true,
          browserConnector: @escaping @MainActor (SourceKind) async -> Void = { kind in
              switch kind {
              case .slack: await SlackConnectionManager.shared.connect()
              case .gmail: await GmailConnectionManager.shared.connect()
+             case .x: await XConnectionManager.shared.connect()
              default: break
              }
          }, onFinished: @escaping () -> Void) {
@@ -180,7 +188,7 @@ final class OnboardingConversationModel: ObservableObject {
         self.pigeon = pigeon
         self.onFinished = onFinished
         self.browserConnector = browserConnector
-        transcript = [Turn(line: "A little clarity for every chat.")]
+        transcript = [Turn(line: "Everything you owe, in one list.")]
         if observeServices { observe() }
     }
 
@@ -194,9 +202,17 @@ final class OnboardingConversationModel: ObservableObject {
             case .whatsAppQR: return "Scan with WhatsApp on your phone."
             case nil:
                 let names = connectedSourceNames
-                guard let first = names.first else { return "Where do people reach you?" }
+                guard let first = names.first else { return "What should Pidgy watch?" }
                 if names.count == 1 { return "\(first) is connected." }
                 return "\(ListFormatter.localizedString(byJoining: names)) are connected."
+            }
+        }
+        if step == .intelligence {
+            if let agent = aiService.selectedAgent, aiService.isConfigured {
+                return "Pidgy will think with \(agent.displayName)."
+            }
+            if !aiService.engineStatuses.isEmpty, !aiService.engineStatuses.values.contains(where: \.isReady) {
+                return "Pidgy needs Claude Code or Codex."
             }
         }
         return opener(for: step)
@@ -205,7 +221,7 @@ final class OnboardingConversationModel: ObservableObject {
     /// The quieter line under the heading.
     var subline: String {
         switch step {
-        case .welcome: return "Replies, tasks and answers from every chat, kept on this Mac."
+        case .welcome: return "Tasks and replies from your chats, mail and coding agents. Stored on this Mac."
         case .signIn: return "Your invites and plan follow you. Your messages never do."
         case .invite: return "Got a code? It’s in your invite email."
         case .sources:
@@ -220,13 +236,20 @@ final class OnboardingConversationModel: ObservableObject {
         case .telegramPhone: return "Include the country code. Telegram sends you a login code."
         case .telegramCode: return "Check Telegram on another device, or your SMS."
         case .telegramPassword: return "The cloud password you set in Telegram."
-        case .intelligence: return "Pidgy runs on the Claude Code or Codex you already use. No API keys."
+        case .intelligence:
+            if let agent = aiService.selectedAgent, aiService.isConfigured {
+                return "Runs on your own \(agent == .claudeCode ? "Claude" : "ChatGPT") plan. No servers in between."
+            }
+            return "Sign in to either one. It runs on your own plan — no API keys."
         case .shortcut: return "Press ⌘ ⇧ T together, from any app."
         case .launchAtLogin: return "Start Pidgy with your Mac so ⌘⇧T always works."
         case .done:
             let names = connectedSourceNames
+            guard aiService.isConfigured else {
+                return "Connect Claude Code or Codex in Preferences › AI and Pidgy starts finding tasks."
+            }
             guard !names.isEmpty else { return "Add a source anytime from the menu bar. ⌘⇧T opens Pidgy anywhere." }
-            return "Pidgy is reading \(ListFormatter.localizedString(byJoining: names)). Your first brief lands in a minute."
+            return "Pidgy is reading \(ListFormatter.localizedString(byJoining: names)). Your first tasks land in a few minutes."
         }
     }
 
@@ -312,6 +335,19 @@ final class OnboardingConversationModel: ObservableObject {
             case .failed(let m): return .failed(m)
             case .disconnected: return .available
             }
+        case .x:
+            switch xDMs.state {
+            case .unavailable: return .unavailable
+            case .disconnected: return .available
+            case .connecting: return .busy("In your browser…")
+            case .connected(let name), .syncing(let name): return .connected(name)
+            case .failed(let m): return .failed(m)
+            }
+        case .agents:
+            let installed = AgentSessionKind.allCases.filter { agentSessions.isInstalled($0) }
+            guard !installed.isEmpty else { return .unavailable }
+            let enabled = installed.filter { agentSessions.isEnabled($0) }
+            return enabled.isEmpty ? .available : .connected(enabled.map(\.source.displayName).joined(separator: " · "))
         }
     }
 
@@ -319,8 +355,10 @@ final class OnboardingConversationModel: ObservableObject {
 
     /// Keep every supported source discoverable, even in a source build
     /// without OAuth configuration. Unavailable rows explain their state.
+    /// X only appears in builds that can connect it — an unconfigured
+    /// paid API isn't worth a greyed-out tile.
     var visibleSources: [SourceKind] {
-        SourceKind.allCases
+        SourceKind.allCases.filter { $0 != .x || BundledSecrets.hasXClientId }
     }
 
     var sourceSelectionIndices: [Int] {
@@ -369,15 +407,15 @@ final class OnboardingConversationModel: ObservableObject {
 
     private func opener(for step: OnboardingStep) -> String {
         switch step {
-        case .welcome: return "A little clarity for every chat."
+        case .welcome: return "Everything you owe, in one list."
         case .signIn: return "Sign in to Pidgy."
         case .invite: return "This beta is invite-only."
-        case .sources: return "Where do people reach you?"
+        case .sources: return "What should Pidgy watch?"
         case .telegramPhone: return "What’s your Telegram number?"
         case .telegramCode: return "Telegram just sent you a code."
         case .telegramPassword: return "And your two-step password."
         case .intelligence: return "Which AI should Pidgy use?"
-        case .shortcut: return "One shortcut. Every conversation."
+        case .shortcut: return "One shortcut. Everything you owe."
         case .launchAtLogin: return "Ready when you are."
         case .done: return "You’re all set."
         }
@@ -390,6 +428,7 @@ final class OnboardingConversationModel: ObservableObject {
         pigeon.hop()
         OnboardingSound.shared.play(.chime)
         celebrationToken += 1
+        flockToken += 1
     }
 
     /// Something didn't: head shake and a soft knock.
@@ -448,6 +487,8 @@ final class OnboardingConversationModel: ObservableObject {
 
     // Welcome
     func advanceFromWelcome() {
+        // Probe the engines quietly now so the AI step is already answered.
+        Task { await aiService.refreshEngineStatus() }
         let next = OnboardingRouting.afterWelcome(
             accountConfigured: AccountService.isConfigured,
             signedIn: account.isSignedIn,
@@ -534,7 +575,7 @@ final class OnboardingConversationModel: ObservableObject {
         guard step == .sources, !isBusy else { return }
         switch sourceState(kind) {
         case .connected, .unavailable: return
-        case .busy where kind == .slack || kind == .gmail: return
+        case .busy where kind == .slack || kind == .gmail || kind == .x: return
         default: break
         }
         errorText = nil
@@ -545,7 +586,17 @@ final class OnboardingConversationModel: ObservableObject {
             if case .connected = sourceState(.telegram) { return }
             telegramAuthTask?.cancel()
             telegramAuthTask = Task { await beginTelegramAuth() }
-        case .slack, .gmail:
+        case .agents:
+            // Local and read-only: no account, so a tap is the whole setup.
+            Task {
+                for agent in AgentSessionKind.allCases where agentSessions.isInstalled(agent) {
+                    await agentSessions.setEnabled(agent, true)
+                }
+                objectWillChange.send()
+                celebrate()
+                note("Pidgy will track what you ask your coding agents.")
+            }
+        case .slack, .gmail, .x:
             pigeon.glance()
             sourceRequestsInFlight.insert(kind)
             Task {
@@ -628,11 +679,30 @@ final class OnboardingConversationModel: ObservableObject {
         }
     }
 
+    /// The quiet "Use Codex instead" link when both engines are signed in.
+    var alternateEngine: LocalAgentKind? {
+        guard aiService.isConfigured, let current = aiService.selectedAgent else { return nil }
+        return LocalAgentKind.allCases.first { $0 != current && aiService.engineStatuses[$0]?.isReady == true }
+    }
+
+    func useAlternateEngine() {
+        guard let other = alternateEngine else { return }
+        aiService.configure(type: other.providerType)
+        pigeon.glance()
+    }
+
     private func watchEngines() {
         engineWatchTask?.cancel()
         engineWatchTask = Task { @MainActor [weak self] in
+            var wasReady = self?.aiService.isConfigured ?? false
             while let self, self.step == .intelligence, !Task.isCancelled {
                 await self.aiService.refreshEngineStatus()
+                if !wasReady, self.aiService.isConfigured, self.step == .intelligence {
+                    // Signed in from Terminal: bring the stage back and say so.
+                    self.browserConnectionFinished?()
+                    self.celebrate()
+                }
+                wasReady = self.aiService.isConfigured
                 try? await Task.sleep(for: .seconds(4))
             }
         }
@@ -695,6 +765,7 @@ final class OnboardingConversationModel: ObservableObject {
     func finish() {
         guard step == .done, !didFinish else { return }
         didFinish = true
+        flockToken += 1
         OnboardingSound.shared.play(.finale)
         withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.9)) {
             isFinishing = true
@@ -1066,6 +1137,7 @@ final class OnboardingWindowController {
         model.flyOutRequested = { [weak self] in self?.finale() }
 
         OnboardingSound.shared.preload()
+        if stage.phase == .setup { OnboardingSound.shared.startAmbient() }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
@@ -1236,7 +1308,7 @@ final class OnboardingWindowController {
 
     /// The caret in the film's launcher, for the light to follow.
     private func launcherCaretX(_ typed: String, _ layout: OnboardingLayout) -> CGFloat {
-        let font = NSFont(name: "Inter-Regular", size: 20) ?? .systemFont(ofSize: 20)
+        let font = GlassType.sans(20)
         let width = NSAttributedString(string: typed, attributes: [.font: font]).size().width
         return min(layout.columnMaxX - 90, layout.columnX + LauncherPillContent.textInset + width)
     }
@@ -1247,6 +1319,7 @@ final class OnboardingWindowController {
         guard let window, window.isVisible else { return }
         if stage.phase == .film { endFilm() }
         pigeon.stopAnimations()
+        OnboardingSound.shared.stopAmbient(fade: 0.4)
         window.orderOut(nil)
     }
 
@@ -1300,6 +1373,7 @@ final class OnboardingWindowController {
             }
         }
         stage.handoff = handoff
+        OnboardingSound.shared.startAmbient()
         // Let the film's voice and answers leave before setup takes over.
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(handoff ? 200 : 120))
@@ -1321,6 +1395,7 @@ final class OnboardingWindowController {
         panel.opacity = 1
         stage.light.place(at: layout.center.x)
         stage.phase = .setup
+        OnboardingSound.shared.startAmbient()
         Task { @MainActor [pigeon] in
             await pigeon.flyIn(from: layout.perch, to: layout.perch, reduceMotion: true)
         }
@@ -1334,6 +1409,8 @@ final class OnboardingWindowController {
         guard let layout else { return }
         let panel = stage.panel
         let light = stage.light
+        OnboardingSound.shared.stopAmbient(fade: 2)
+        OnboardingSound.shared.play(.whoosh, volume: 0.6)
         if reduceMotion {
             withAnimation(.easeOut(duration: 0.4)) {
                 stage.night = 0
@@ -1390,6 +1467,7 @@ final class OnboardingWindowController {
         model?.cancelPendingOperations()
         pigeon.stopAll()
         stage.light.cancel()
+        OnboardingSound.shared.stopAmbient(fade: 0.3)
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
         window?.orderOut(nil)

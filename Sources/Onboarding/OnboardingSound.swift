@@ -2,7 +2,7 @@
 //  OnboardingSound.swift
 //  Pidgy
 //
-//  Onboarding's small sound set: air for the flock, wingbeats for the
+//  Onboarding's small sound set (plus a quiet ambient loop under setup): air for the flock, wingbeats for the
 //  pigeon, ticks while the launcher types, pops as glass splits, a chime
 //  when something connects. All original, synthesized by
 //  scripts/generate_onboarding_sounds.py and mastered quiet.
@@ -53,7 +53,10 @@ final class OnboardingSound: ObservableObject {
     }
 
     @Published var isMuted: Bool {
-        didSet { UserDefaults.standard.set(isMuted, forKey: Self.mutedKey) }
+        didSet {
+            UserDefaults.standard.set(isMuted, forKey: Self.mutedKey)
+            syncAmbient()
+        }
     }
 
     private static let mutedKey = "pidgyOnboardingSoundMuted"
@@ -61,6 +64,12 @@ final class OnboardingSound: ObservableObject {
     private var nextVoice: [Cue: Int] = [:]
     private var lastPlayed: [Cue: Date] = [:]
     private let isSilent: Bool
+
+    // The ambient bed: a seamless pad loop under setup, quiet, faded in and
+    // out, and tied to the same mute button as the cues.
+    private static let ambientLevel: Float = 0.7
+    private var ambient: AVAudioPlayer?
+    private var ambientWanted = false
 
     private init() {
         let defaults = UserDefaults.standard
@@ -93,6 +102,46 @@ final class OnboardingSound: ObservableObject {
         player.currentTime = 0
         player.volume = max(0, min(1, cue.volume * scale))
         player.play()
+    }
+
+    /// Fade the ambient loop in (about 2.5 s) under setup.
+    func startAmbient() {
+        ambientWanted = true
+        syncAmbient()
+    }
+
+    /// Fade it out, e.g. on finish.
+    func stopAmbient(fade: TimeInterval = 1.5) {
+        ambientWanted = false
+        syncAmbient(fade: fade)
+    }
+
+    private func syncAmbient(fade: TimeInterval? = nil) {
+        guard !isSilent else { return }
+        if ambientWanted, !isMuted {
+            if ambient == nil {
+                let bundle = Bundle.main
+                let url = bundle.url(forResource: "onboarding-ambient", withExtension: "wav")
+                    ?? bundle.url(forResource: "onboarding-ambient", withExtension: "wav", subdirectory: "Sounds")
+                guard let url, let player = try? AVAudioPlayer(contentsOf: url) else { return }
+                player.numberOfLoops = -1
+                player.volume = 0
+                player.prepareToPlay()
+                ambient = player
+            }
+            guard let player = ambient else { return }
+            if !player.isPlaying { player.volume = 0; player.play() }
+            player.setVolume(Self.ambientLevel, fadeDuration: fade ?? 2.5)
+        } else if let player = ambient {
+            let duration = fade ?? 0.4
+            player.setVolume(0, fadeDuration: duration)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(duration + 0.1))
+                guard let self, player === self.ambient, !(self.ambientWanted && !self.isMuted) else { return }
+                player.stop()
+                if !self.ambientWanted { self.ambient = nil }
+            }
+        }
     }
 
     func toggleMute() {

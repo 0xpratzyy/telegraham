@@ -211,32 +211,37 @@ dashboard entry), `LauncherSupport` (preview resolver, onboarding handoff),
 `SearchCoordinator` (orchestration boundary — engine heuristics live in
 engines, not the view).
 
-Onboarding: `Sources/Onboarding/` — a full-screen "night" stage: the user's
-desktop under the system full-screen blur, forced dark and tinted down
-(`OnboardingNight`). Pidgy speaks from one near-black voice panel whose
-bottom edge carries the only light; `VoiceLight` animates that light from a
-few numbers (it follows the caret while you type, breathes while something
-is checked, sweeps under each spoken line, flares teal on success and warm
-on an error) and `VoicePanelCanvas` draws glass and light in one Canvas
-that only redraws while those numbers animate. A short film
+Onboarding: `Sources/Onboarding/` — a full-screen photo stage: a bundled
+garden photograph (`OnboardingBackdrop` asset, vignetted and warmed toward the
+edges, `OnboardingPhotoBackdrop`) with ONE frosted glass window centred on it
+(`OnboardingGlass`: palette, tabs, meta row, rules). The window is drawn by
+`VoicePanelCanvas` from a pre-blurred copy of the same photo (so it frosts the
+same on screen and in offscreen snapshots) under an olive-black tint, with a
+bright top edge, a soft shadow and decorative traffic-light dots. Folder tabs
+on its top edge (SOURCES / AI / SHORTCUT) mark the step; the meta row, headline
+(Fraunces SOFT 100 / opsz 144, cream; buttons and names in Geist, small caps in Geist Mono — `GlassType`), ✦ rule, monospace-caps caption, controls and a
+keyboard-hint footer all live inside it. `VoiceLight` keeps animating, now as a
+faint glow along the window's bottom edge (it follows the caret while you type,
+breathes while something is checked, sweeps under each spoken line, flares teal
+on success and warm on an error); `VoicePanelCanvas` only redraws while those
+numbers animate. A short film
 (`OnboardingFilmView`, cue sheet in the window controller's `playFilm`) has
-a flock write the wordmark (`OnboardingFlock`, set from Newsreader's
+a flock write the wordmark (`OnboardingFlock`, set from Fraunces'
 outlines so Pidgy can land exactly on the dotless i), draws the light under
 the tagline, grows it into the panel and answers three real questions;
 every beat is a state change SwiftUI animates, not a per-frame timeline.
 The film's launcher becomes setup's first tile. `OnboardingHero` is the
-pure, unit-tested geometry: five flat tiles (one material, so overlaps read
-as one shape) with stable identities, rearranged per step — CTA, field and
+pure, unit-tested geometry: five glass tiles (the primary action is the one solid warm-white pill) with stable identities, rearranged per step — CTA, field and
 return bead, four source droplets with the real brand marks, a QR tile the
 others melt into, AI choices, keycaps that melt back into the launcher, a
 login card, "Open Pidgy". `OnboardingCardView` renders it with the heading
-and sub-line inside the panel and quiet links underneath.
+and caption at the top of the window and quiet links underneath.
 `OnboardingPigeon` + `OnboardingPigeonArt` are the solid Pidgy: it perches on
 the panel, looks at what you're doing, hops on success, and at the end the
-panel folds into its light, the bird flies into the menu bar item and the
-night lifts. Clicking the night (away from the controls) steps out of setup
+window folds into its light, the bird flies into the menu bar item and the
+photo lifts. Clicking the photo (away from the controls) steps out of setup
 with progress kept; Pidgy's own windows hide while setup is up.
-`OnboardingSound` plays original synthesized cues
+The setup window hugs each step's content (`OnboardingLayout.hugging`, driven by `OnboardingCardView`). `OnboardingSky` draws six drifting pigeon silhouettes behind the glass plus a cream takeoff burst on each good moment (`flockToken`); `OnboardingAgentIcons` reads the real Claude/ChatGPT app icons from the user's Mac at runtime (never bundled). `OnboardingSound` also loops a quiet ambient pad under setup (`onboarding-ambient.wav`) and plays original synthesized cues
 (`scripts/generate_onboarding_sounds.py`), on by default with a mute button,
 starting muted when macOS UI sounds are off. `OnboardingModel` holds the
 tested step graph, the state machine, the film's cue sheet, and the
@@ -307,10 +312,10 @@ Terminal handoff) and `LocalAgentProvider.swift` (the only `AIProvider`).
   dir with API-key env vars stripped and `CLAUDE_CODE_ENTRYPOINT` /
   `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` = `pidgy`, and never write session
   files — so the agent-session source can never read Pidgy's own calls.
-- Routing per `AIRequestKind`: background kinds (extraction, folds,
-  classification, profiles) use the fast model (Claude `haiku`, Codex default
-  at low effort); Ask Pidgy and summaries use the chat model (Claude `sonnet`,
-  Codex at medium effort). Both are editable in Preferences.
+- Models: every kind runs on each plan's small, fast model by default —
+  Claude `haiku`, Codex `gpt-6-luna` — so Pidgy barely dents the limits the
+  user codes with. Background kinds use low reasoning effort, Ask Pidgy and
+  summaries medium (Codex). Both models are editable in Preferences › AI.
 - `LocalAgentGate`: at most two background calls at once (fact extraction's
   `maxConcurrentChats` matches); interactive calls skip the queue. A usage-
   limit error from the CLI pauses all AI until the reported reset (30 min

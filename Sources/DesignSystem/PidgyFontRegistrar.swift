@@ -13,7 +13,10 @@ enum PidgyFontRegistrar {
     static let bundledFontFilenames = [
         "Inter[opsz,wght].ttf",
         "Newsreader[opsz,wght].ttf",
-        "JetBrainsMono[wght].ttf"
+        "JetBrainsMono[wght].ttf",
+        "Fraunces[SOFT,WONK,opsz,wght].ttf",
+        "Geist[wght].ttf",
+        "GeistMono[wght].ttf"
     ]
 
     private static let logger = Logger(subsystem: "com.pidgy.app", category: "fonts")

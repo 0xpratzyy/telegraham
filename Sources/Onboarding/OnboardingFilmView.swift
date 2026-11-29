@@ -2,7 +2,7 @@
 //  OnboardingFilmView.swift
 //  Pidgy
 //
-//  The night stage and its short film. The desktop dims to night, a flock
+//  The stage and its short film: a photograph, a frosted glass window. A flock
 //  writes the wordmark and Pidgy lands on it; a line of light draws under
 //  the tagline, rises and grows into the voice panel, and the launcher
 //  unfolds beneath. Then three real questions — what needs a reply, what
@@ -31,25 +31,52 @@ struct OnboardingLayout {
 
     var center: CGPoint { CGPoint(x: size.width / 2, y: size.height / 2) }
 
-    /// One column for the panel, the launcher and the answers.
-    var columnWidth: CGFloat { max(320, min(720, size.width - 96)) }
+    /// One column for the window, the launcher and the answers.
+    var columnWidth: CGFloat { max(320, min(860, size.width - 96)) }
     var columnX: CGFloat { (size.width - columnWidth) / 2 }
     var columnMaxX: CGFloat { columnX + columnWidth }
+    /// What sits inside the window's padding.
+    var innerWidth: CGFloat { columnWidth - 80 }
+    var innerX: CGFloat { columnX + 40 }
 
     /// Short screens tighten the vertical rhythm a little.
     var isCompact: Bool { size.height < 760 }
 
-    // The voice panel; its bottom edge carries the light.
-    var panelHeight: CGFloat { isCompact ? 140 : 156 }
-    var panelTop: CGFloat { min(240, max(112, size.height * 0.18)).rounded() }
-    var panelBottom: CGFloat { panelTop + panelHeight }
-    /// Pidgy sits on the panel's top edge, toward the right.
+    // The frosted glass window (the "panel"): one body for the voice, the
+    // controls and the footer. Its folder tabs stand on its top edge. The
+    // full height is the film's; setup hugs its content up to it (see
+    // `hugHeight`).
+    var panelHeight: CGFloat { min(isCompact ? 560 : 700, max(420, size.height - 140)) }
+    /// Set when setup's window is shorter than the full height.
+    var hugged: CGFloat? = nil
+    var windowHeight: CGFloat { hugged ?? panelHeight }
+    var panelTop: CGFloat { max(104, ((size.height - panelHeight) / 2 - 10).rounded()) }
+    var panelBottom: CGFloat { panelTop + windowHeight }
+    /// Pidgy sits on the window's top edge, toward the right, clear of the tabs.
     var perch: CGPoint { CGPoint(x: columnMaxX - 84, y: panelTop) }
 
+    // Window furniture, from the window's top edge.
+    var dotsY: CGFloat { panelTop + (isCompact ? 22 : 24) }
+    var metaY: CGFloat { panelTop + (isCompact ? 42 : 46) }
+    var dottedY: CGFloat { panelTop + (isCompact ? 72 : 80) }
+    /// The headline is two lines at a fixed size per kind of step (a
+    /// "splash" is welcome / done); long ones step down to fit.
+    func headingMaxSize(splash: Bool) -> CGFloat { isCompact ? (splash ? 64 : 54) : (splash ? 118 : 100) }
+    func headingTop(splash: Bool) -> CGFloat { dottedY + (isCompact ? (splash ? 22 : 18) : (splash ? 44 : 34)) }
+    func headingBlockHeight(splash: Bool) -> CGFloat { (headingMaxSize(splash: splash) * 0.92 * 2).rounded() }
+    func headingY(splash: Bool) -> CGFloat { headingTop(splash: splash) + headingBlockHeight(splash: splash) / 2 }
+    /// Splash steps have a rule with a star under the headline.
+    func ruleY(splash: Bool) -> CGFloat { headingTop(splash: splash) + headingBlockHeight(splash: splash) + (isCompact ? 20 : 28) }
+    func captionTop(splash: Bool) -> CGFloat {
+        splash ? ruleY(splash: true) + (isCompact ? 14 : 18) : headingTop(splash: false) + headingBlockHeight(splash: false) + (isCompact ? 12 : 20)
+    }
+    var footerHeight: CGFloat { 46 }
+    var footerTop: CGFloat { panelBottom - footerHeight }
+
     // Film
-    var pillTop: CGFloat { panelBottom + 28 }
+    var pillTop: CGFloat { panelTop + (isCompact ? 160 : 176) }
     var pillHeight: CGFloat { 60 }
-    var cardsTop: CGFloat { pillTop + pillHeight + 20 }
+    var cardsTop: CGFloat { pillTop + pillHeight + 16 }
     var cardHeight: CGFloat { 76 }
     var cardGap: CGFloat { 10 }
     var wordmarkBaseline: CGFloat { (size.height * 0.452).rounded() }
@@ -57,8 +84,21 @@ struct OnboardingLayout {
     var hairlineY: CGFloat { (size.height * 0.548).rounded() }
 
     // Setup
-    /// Controls sit 40 pt under the light, outside its bloom.
-    var controlsTop: CGFloat { panelBottom + (isCompact ? 30 : 40) }
+    /// Controls sit under the caption, inside the window.
+    var controlsTop: CGFloat { captionTop(splash: false) + (isCompact ? 50 : 66) }
+    var splashControlsTop: CGFloat { captionTop(splash: true) + (isCompact ? 58 : 72) }
+    func controlsTop(splash: Bool) -> CGFloat { splash ? splashControlsTop : controlsTop }
+
+    /// The window's height for content ending at `bottom`: that, then the
+    /// footer, never taller than the full window.
+    func hugHeight(contentBottom bottom: CGFloat) -> CGFloat {
+        min(panelHeight, max(isCompact ? 360 : 420, (bottom - panelTop + (isCompact ? 22 : 34) + footerHeight).rounded()))
+    }
+    func hugging(contentBottom bottom: CGFloat) -> OnboardingLayout {
+        var copy = self
+        copy.hugged = hugHeight(contentBottom: bottom)
+        return copy
+    }
     var qrSide: CGFloat { min(200, max(160, size.height * 0.22)).rounded() }
 }
 
@@ -119,12 +159,12 @@ enum FilmScript {
         let cards: FilmState.Cards
     }
 
-    static let intro = "Ask me anything about your chats."
+    static let intro = "Ask me what’s on your plate."
     static let vignettes: [Vignette] = [
         Vignette(query: "what needs a reply today?",
                  answer: ["Three people are waiting on you.", "Akhil’s invoice has waited longest."], cards: .replies),
-        Vignette(query: "what did I promise this week?",
-                 answer: ["You made three promises.", "One’s done. Two are due this week."], cards: .promises),
+        Vignette(query: "what do I owe this week?",
+                 answer: ["Three things are on you.", "One’s done. Two still need you."], cards: .promises),
         Vignette(query: "catch me up on #design",
                  answer: ["Design moved fast this week.", "46 messages, three things to know."], cards: .digest)
     ]
@@ -144,18 +184,17 @@ struct OnboardingFilmView: View {
             OnboardingWordmarkView(film: film, layout: layout)
             if film.pillShown {
                 FilmPillView(pill: pill)
-                    .frame(width: layout.columnWidth, height: layout.pillHeight)
-                    .background(NightPalette.tile.opacity(NightPalette.tileOpacity),
-                                in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+                    .frame(width: layout.innerWidth, height: layout.pillHeight)
+                    .glassTile(cornerRadius: 30)
                     .position(x: layout.center.x, y: layout.pillTop + layout.pillHeight / 2)
                     .transition(.unfold(reduceMotion: reduceMotion))
             }
             if let voice = film.voice {
                 VoiceWords(lines: voice.lines, alignment: .leading, delay: 0)
-                    .frame(width: layout.columnWidth - 72, alignment: .leading)
+                    .frame(width: layout.innerWidth, alignment: .leading)
                     .id(voice.id)
                     .transition(.voiceExit(reduceMotion: reduceMotion))
-                    .position(x: layout.center.x, y: layout.panelTop + (voice.lines.count > 1 ? 74 : 62))
+                    .position(x: layout.center.x, y: layout.panelTop + (voice.lines.count > 1 ? 88 : 76))
             }
             if let cards = film.cards {
                 FilmCardsView(cards: cards, revealed: film.cardsRevealed, layout: layout)
@@ -198,9 +237,8 @@ private struct FilmCardsView: View {
             case .digest:
                 if revealed > 0 {
                     DigestCard(revealed: revealed)
-                        .frame(width: layout.columnWidth, height: 168)
-                        .background(NightPalette.tile.opacity(NightPalette.tileOpacity),
-                                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .frame(width: layout.innerWidth, height: 168)
+                        .glassTile(cornerRadius: 22)
                         .position(x: layout.center.x, y: layout.cardsTop + 84)
                         .transition(.unfold(reduceMotion: reduceMotion))
                 }
@@ -211,10 +249,9 @@ private struct FilmCardsView: View {
 
     private func row<Content: View>(_ i: Int, @ViewBuilder _ content: () -> Content) -> some View {
         content()
-            .padding(.horizontal, 36)
-            .frame(width: layout.columnWidth, height: layout.cardHeight)
-            .background(NightPalette.tile.opacity(NightPalette.tileOpacity),
-                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .padding(.horizontal, 28)
+            .frame(width: layout.innerWidth, height: layout.cardHeight)
+            .glassTile(cornerRadius: 22)
             .position(x: layout.center.x,
                       y: layout.cardsTop + CGFloat(i) * (layout.cardHeight + layout.cardGap) + layout.cardHeight / 2)
     }
@@ -235,23 +272,23 @@ private struct ReplyRow: View {
             ZStack {
                 Circle().fill(row.4)
                 Text(row.3)
-                    .font(.custom("Inter", size: 13).weight(.semibold))
+                    .font(GlassPalette.sans(13, weight: .semibold))
                     .foregroundStyle(row.5 ? NightPalette.ink : .white)
             }
             .frame(width: 36, height: 36)
             .overlay(alignment: .bottomTrailing) { SourceBadge(kind: row.6).offset(x: 6, y: 6) }
             VStack(alignment: .leading, spacing: 4) {
                 Text(row.0)
-                    .font(.custom("Inter", size: 16).weight(.semibold))
+                    .font(GlassPalette.sans(16, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.95))
                 Text(row.1)
-                    .font(.custom("Inter", size: 14))
+                    .font(GlassPalette.sans(14))
                     .foregroundStyle(Color.white.opacity(0.66))
                     .lineLimit(1)
             }
             Spacer(minLength: 12)
             Text(row.2)
-                .font(.custom("Inter", size: 12.5).weight(.medium))
+                .font(GlassPalette.sans(12.5, weight: .medium))
                 .foregroundStyle(Color.white.opacity(0.5))
                 .frame(maxHeight: .infinity, alignment: .top)
                 .padding(.top, 19)
@@ -265,7 +302,7 @@ private struct PromiseRow: View {
     private static let rows: [(String, String, String, Bool)] = [
         ("Reply to the landlord about the lease", "Done · you replied Mon 6:10 pm", "Gmail · Mon", true),
         ("Send Priya the deck by Thursday", "“Sure, I’ll send it before the review” — you, Mon", "Slack · due Thu", false),
-        ("Book the Delhi flights", "“Haan, I’ll book them by Friday” — you, Sun", "WhatsApp · Fri", false)
+        ("Answer Claude about the migration", "“Should I drop the old users table?” — Claude Code", "Claude Code · now", false)
     ]
 
     var body: some View {
@@ -283,17 +320,17 @@ private struct PromiseRow: View {
             .padding(.horizontal, 6)
             VStack(alignment: .leading, spacing: 4) {
                 Text(row.0)
-                    .font(.custom("Inter", size: 16).weight(.semibold))
+                    .font(GlassPalette.sans(16, weight: .semibold))
                     .strikethrough(row.3, color: Color.white.opacity(0.4))
                     .foregroundStyle(Color.white.opacity(row.3 ? 0.55 : 0.95))
                 Text(row.1)
-                    .font(.custom("Inter", size: 14))
+                    .font(GlassPalette.sans(14))
                     .foregroundStyle(row.3 ? OnboardingBrand.green.opacity(0.9) : Color.white.opacity(0.62))
                     .lineLimit(1)
             }
             Spacer(minLength: 12)
             Text(row.2)
-                .font(.custom("Inter", size: 12.5).weight(.medium))
+                .font(GlassPalette.sans(12.5, weight: .medium))
                 .foregroundStyle(Color.white.opacity(0.5))
                 .frame(maxHeight: .infinity, alignment: .top)
                 .padding(.top, 19)
@@ -315,7 +352,7 @@ private struct DigestCard: View {
             HStack(spacing: 8) {
                 SourceMark(kind: .slack, size: 16)
                 Text("#design · since Monday")
-                    .font(.custom("Inter", size: 12).weight(.semibold))
+                    .font(GlassPalette.sans(12, weight: .semibold))
                     .tracking(0.6)
                     .textCase(.uppercase)
                     .foregroundStyle(Color.white.opacity(0.5))
@@ -324,7 +361,7 @@ private struct DigestCard: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Circle().fill(OnboardingBrand.periwinkle).frame(width: 5, height: 5).offset(y: -3)
                     Text(point)
-                        .font(.custom("Inter", size: 14.5))
+                        .font(GlassPalette.sans(14.5))
                         .foregroundStyle(Color.white.opacity(0.88))
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -333,7 +370,7 @@ private struct DigestCard: View {
                 .animation(.spring(response: 0.4, dampingFraction: 0.9), value: revealed)
             }
         }
-        .padding(.horizontal, 36)
+        .padding(.horizontal, 28)
         .padding(.vertical, 22)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -345,9 +382,9 @@ private struct SourceBadge: View {
 
     var body: some View {
         ZStack {
-            Circle().fill(NightPalette.tile)
+            Circle().fill(Color(hex: 0x2A3022))
             switch kind {
-            case .telegram, .whatsapp:
+            case .telegram, .whatsapp, .x, .agents:
                 SourceMark(kind: kind, size: 18)
             case .slack, .gmail:
                 Circle().fill(Color.white).frame(width: 18, height: 18)
@@ -360,11 +397,11 @@ private struct SourceBadge: View {
 
 // MARK: - Root
 
-/// The stage: the night over the desktop, the voice panel and its light,
+/// The stage: the photograph, the glass window and its light,
 /// the film or setup in front, and Pidgy above it all.
 struct OnboardingRootView: View {
     @ObservedObject var stage: OnboardingStage
-    let model: OnboardingConversationModel
+    @ObservedObject var model: OnboardingConversationModel
     let pigeon: PigeonActor
     let layout: OnboardingLayout
     let onSkip: () -> Void
@@ -373,20 +410,28 @@ struct OnboardingRootView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            NightBackdrop(size: layout.size)
+            OnboardingPhotoBackdrop(size: layout.size)
                 .opacity(stage.night)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     if stage.phase == .film { onSkip() } else { onDismiss() }
                 }
 
-            VoicePanelView(panel: stage.panel, light: stage.light)
+            // Behind the glass: the drifting flock, and the takeoff on good news.
+            OnboardingSky(size: layout.size, active: stage.phase == .setup && !model.isFinishing)
+                .opacity(stage.phase == .setup ? stage.night : 0)
+                .animation(.easeInOut(duration: 1.0), value: stage.phase)
+            FlockBurst(token: model.flockToken, origin: { CGPoint(x: stage.panel.frame.midX, y: stage.panel.frame.midY) },
+                       size: layout.size)
+
+            VoicePanelView(panel: stage.panel, light: stage.light, stage: layout.size)
 
             switch stage.phase {
             case .film:
                 OnboardingFilmView(film: stage.film, pill: stage.pill, layout: layout)
             case .setup:
-                OnboardingCardView(model: model, layout: layout, light: stage.light, handoffFromFilm: stage.handoff)
+                OnboardingCardView(model: model, layout: layout, light: stage.light, panel: stage.panel,
+                                   handoffFromFilm: stage.handoff)
             }
 
             PigeonSprite(pigeon: pigeon)
@@ -410,11 +455,12 @@ private struct StageCorner: View {
         HStack(spacing: 14) {
             Button(action: stage.phase == .film ? onSkip : onDismiss) {
                 Text(stage.phase == .film ? "Skip intro" : "Finish later")
-                    .font(.custom("Inter", size: 12).weight(.medium))
+                    .font(GlassPalette.sans(12, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.9))
                     .contentTransition(.opacity)
                     .frame(width: 106, height: 30)
-                    .background(NightPalette.tile.opacity(0.92), in: Capsule())
+                    .background(Color.black.opacity(0.34), in: Capsule())
+                    .overlay(Capsule().strokeBorder(GlassPalette.tileStroke, lineWidth: 1))
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -428,7 +474,8 @@ private struct StageCorner: View {
                     .foregroundStyle(Color.white.opacity(0.88))
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 30, height: 30)
-                    .background(NightPalette.tile.opacity(0.92), in: Circle())
+                    .background(Color.black.opacity(0.34), in: Circle())
+                    .overlay(Circle().strokeBorder(GlassPalette.tileStroke, lineWidth: 1))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)

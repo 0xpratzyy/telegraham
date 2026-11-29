@@ -4,7 +4,7 @@
 //
 //  The film's opening beat: a flock sweeps in and settles into the
 //  wordmark, the type inks in under it, and Pidgy lands on the stem of the
-//  dotless i — the bird is the dot. The wordmark is set from Newsreader's
+//  dotless i — the bird is the dot. The wordmark is set from Fraunces'
 //  own outlines so the tittle point is exact.
 //
 
@@ -52,7 +52,7 @@ enum Wordmark {
             CTRunGetGlyphs(run, range, &glyphs)
             CTRunGetPositions(run, range, &positions)
             CTRunGetStringIndices(run, range, &indices)
-            // Newsreader covers every letter (the dotless i included), so the
+            // Fraunces covers every letter (the dotless i included), so the
             // run's font is the one we asked for.
             let runFont = font as CTFont
             for i in 0..<count {
@@ -108,6 +108,12 @@ struct OnboardingWordmarkView: View {
         let geometry = Wordmark.geometry(size: Wordmark.size(for: layout.size), centerX: layout.center.x,
                                          baseline: layout.wordmarkBaseline)
         ZStack(alignment: .topLeading) {
+            // A soft scrim so the wordmark and tagline read over foliage.
+            RadialGradient(colors: [Color(hex: 0x0E1409).opacity(0.62), .clear],
+                           center: UnitPoint(x: 0.5, y: layout.taglineCenterY / max(1, layout.size.height) - 0.03),
+                           startRadius: 0, endRadius: layout.size.width * 0.3)
+                .frame(width: layout.size.width, height: layout.size.height)
+                .opacity(film.wordmarkShown && !film.wordmarkGone ? 1 : 0)
             if let start = film.flockStart {
                 FlockCanvas(start: start, targets: geometry.targets, layout: layout)
             }
@@ -118,8 +124,9 @@ struct OnboardingWordmarkView: View {
                 .scaleEffect(film.wordmarkGone ? 0.985 : (film.wordmarkShown ? 1 : 1.02),
                              anchor: UnitPoint(x: 0.5, y: geometry.bounds.midY / max(1, layout.size.height)))
             Text(Self.tagline)
-                .font(VoiceType.font(24, weight: 400))
-                .foregroundStyle(Color.white.opacity(0.8))
+                .font(VoiceType.font(24, weight: 500))
+                .foregroundStyle(GlassPalette.cream.opacity(0.92))
+                .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
                 .fixedSize()
                 .opacity(film.taglineShown && !film.wordmarkGone ? 1 : 0)
                 .offset(y: film.taglineShown ? 0 : 6)

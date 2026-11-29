@@ -214,6 +214,96 @@ def finale():
     return reverb(x, 1.2, 0.3)
 
 
+def midi_hz(m):
+    return 440.0 * 2 ** ((m - 69) / 12)
+
+
+def ambient():
+    """The setup bed: a soft pad cycling F(add9) - Am7 - Dm - Cmaj7, sparse high
+    plucks and the odd double chirp, through a low-pass and a feedback delay.
+
+    Rendered as one seamless loop: every tail that runs past the end is folded
+    back onto the head, and the delay is run over three copies (the middle one
+    is kept) so the echo wraps around too.
+    """
+    local = np.random.default_rng(11)
+    chord_len = 6.0
+    chords = [[53, 60, 64, 69], [57, 60, 64, 67], [50, 57, 60, 65], [48, 55, 59, 64]]
+    count = 8
+    loop = int(SR * chord_len * count)
+    pad = np.zeros(loop)
+    direct = np.zeros(loop)  # chirps skip the filter and the delay
+
+    def add(buf, x, start):
+        """Mix x into buf at start, wrapping the overflow to the head."""
+        idx = (np.arange(len(x)) + start) % loop
+        np.add.at(buf, idx, x)
+
+    for i in range(count):
+        start = int(SR * i * chord_len)
+        length = chord_len + 1.6
+        n = int(SR * length)
+        attack = int(SR * 1.8)
+        shape = np.concatenate([np.linspace(0, 1, attack), np.linspace(1, 0, n - attack)])
+        for m in chords[i % 4]:
+            f = midi_hz(m)
+            tri = 2 / np.pi * np.arcsin(np.sin(2 * np.pi * f * 2 ** (-4 / 1200) * t(length)))
+            sine = np.sin(2 * np.pi * f * 2 ** (6 / 1200) * t(length))
+            add(pad, (tri + sine) * shape * 0.035, start)
+
+    notes = [72, 74, 76, 79, 81, 84]
+    step = 1.3
+    for k in range(int(chord_len * count / step)):
+        if local.random() < 0.45:
+            continue
+        f = midi_hz(notes[int(local.integers(len(notes)))])
+        n = int(SR * 1.7)
+        e = np.concatenate([np.linspace(0, 0.05, int(SR * 0.01)),
+                            0.05 * np.exp(np.linspace(0, np.log(0.0001 / 0.05), n - int(SR * 0.01)))])
+        add(pad, np.sin(2 * np.pi * f * t(1.7))[:len(e)] * e, int(SR * k * step))
+
+    for k in range(int(chord_len * count / 6.2)):
+        if local.random() < 0.4:
+            continue
+        base = int(SR * (k * 6.2 + 1.1))
+        for d in (0.0, 0.13):
+            n = int(SR * 0.1)
+            tt = np.arange(n) / SR
+            f = 2400 * (4100 / 2400) ** np.clip(tt / 0.07, 0, 1)
+            phase = 2 * np.pi * np.cumsum(f) / SR
+            e = np.interp(tt, [0, 0.02, 0.09], [0, 0.018, 0])
+            add(direct, np.sin(phase) * e, base + int(SR * d))
+
+    def wet_chain(x):
+        x3 = np.tile(x, 3)
+        x3 = lowpass(x3, 1300)
+        d = int(SR * 0.42)
+        out = x3.copy()
+        echo = np.zeros_like(x3)
+        for a in range(d, len(x3), d):
+            b = min(a + d, len(x3))
+            echo[a:b] = x3[a - d:b - d] + 0.38 * echo[a - d:b - d]
+        out += 0.32 * echo
+        return out[loop:2 * loop]
+
+    mix = wet_chain(pad) + direct
+    # Halve the rate (nothing up there but the chirps) to keep the file small.
+    half = (mix[0::2] + mix[1::2]) / 2
+    return half
+
+
+def write_loop(name, x, peak_db=-14.0):
+    x = x - np.mean(x)
+    x = x / (np.max(np.abs(x)) or 1.0) * (10 ** (peak_db / 20))
+    data = (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
+    with wave.open(str(OUT / f"{name}.wav"), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR // 2)
+        w.writeframes(data)
+    print(f"{name}.wav  {len(x) * 2 / SR:.2f}s (loop)")
+
+
 if __name__ == "__main__":
     write("onboarding-whoosh", whoosh(), -14)
     write("onboarding-flutter", flutter(), -15)
@@ -224,3 +314,4 @@ if __name__ == "__main__":
     write("onboarding-keycap", keycap(), -14)
     write("onboarding-swish", swish(), -22)
     write("onboarding-finale", finale(), -11)
+    write_loop("onboarding-ambient", ambient())

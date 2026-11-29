@@ -15,6 +15,9 @@ are retained in `Sources/Resources/Fonts/` (SIL Open Font License). Do not remov
 notices from binary frameworks or replace upstream licenses with the root MIT
 license. TDLibKit's downloaded binary framework has its own upstream notices.
 
+Bundled fonts (all SIL Open Font License 1.1; full texts in `Sources/Resources/Fonts/OFL-*.txt`):
+Inter, Newsreader, JetBrains Mono, Fraunces (Undercase Type), Geist and Geist Mono (Vercel).
+
 Major Swift dependencies: TDLibKit (MIT wrapper; TDLib Boost Software License),
 GRDB (MIT), Sentry (MIT), Sparkle (upstream license notices), Clerk (MIT), and
 SwiftEmbeddings (MIT), plus their transitive packages. The pinned revisions are

@@ -323,7 +323,10 @@ final class PidgyCoreTests: XCTestCase {
             [
                 "Inter[opsz,wght].ttf",
                 "Newsreader[opsz,wght].ttf",
-                "JetBrainsMono[wght].ttf"
+                "JetBrainsMono[wght].ttf",
+                "Fraunces[SOFT,WONK,opsz,wght].ttf",
+                "Geist[wght].ttf",
+                "GeistMono[wght].ttf"
             ]
         )
         XCTAssertEqual(PidgyDashboardTheme.pageHorizontalPadding, PidgySpace.s8)
@@ -9194,7 +9197,7 @@ final class OnboardingInteractionTests: XCTestCase {
         model.inputText = "private-password"
         model.back()
         XCTAssertEqual(model.step, .sources)
-        XCTAssertEqual(model.heading, "Where do people reach you?")
+        XCTAssertEqual(model.heading, "What should Pidgy watch?")
         XCTAssertTrue(model.inputText.isEmpty)
     }
 
@@ -9205,7 +9208,7 @@ final class OnboardingInteractionTests: XCTestCase {
         model.closeSourceDetail()
         XCTAssertNil(model.sourceDetail)
         XCTAssertNil(model.errorText)
-        XCTAssertEqual(model.heading, "Where do people reach you?")
+        XCTAssertEqual(model.heading, "What should Pidgy watch?")
     }
 
     func testDuplicateSubmitAndBackAreBlockedWhilePhoneRequestIsPending() async {

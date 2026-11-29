@@ -53,22 +53,21 @@ enum LocalAgentKind: String, CaseIterable, Identifiable, Sendable, Codable {
         }
     }
 
-    /// Model used for background work (extraction, folds, classification).
-    /// `nil` = the CLI's own default.
-    var defaultFastModel: String? {
+    /// The small, fast model of each plan. Pidgy runs everything on it by
+    /// default so it barely touches the limits the user codes with.
+    var defaultModel: String {
         switch self {
         case .claudeCode: return "haiku"
-        case .codex: return nil
+        case .codex: return "gpt-6-luna"
         }
     }
 
-    /// Model used for interactive answers (Ask Pidgy, summaries).
-    var defaultSmartModel: String? {
-        switch self {
-        case .claudeCode: return "sonnet"
-        case .codex: return nil
-        }
-    }
+    /// Model used for background work (extraction, folds, classification).
+    var defaultFastModel: String? { defaultModel }
+
+    /// Model used for interactive answers (Ask Pidgy, summaries). Same small
+    /// model; a user can raise it in Preferences › AI.
+    var defaultSmartModel: String? { defaultModel }
 }
 
 /// What Pidgy found on this Mac for one agent.

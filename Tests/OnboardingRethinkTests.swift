@@ -57,7 +57,7 @@ final class OnboardingRethinkTests: XCTestCase {
     func testUnavailableSourcesRemainDiscoverableButCannotBeSelected() {
         let model = makeModel()
         model.configurePreview(step: .sources, sources: [.telegram: .available, .whatsapp: .available])
-        XCTAssertEqual(model.visibleSources, [.telegram, .slack, .gmail, .whatsapp])
+        XCTAssertEqual(model.visibleSources, [.telegram, .slack, .gmail, .whatsapp, .agents])
         XCTAssertEqual(model.sourceSelectionIndices, [0, 3])
         model.pick(.gmail)
         model.pick(.slack)
@@ -98,19 +98,12 @@ final class OnboardingRethinkTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stages: [(String, OnboardingStep)] = [
             ("01-welcome", .welcome), ("02-sources", .sources), ("03-ai", .intelligence),
+            ("03b-ai-ready", .intelligence), ("03c-ai-none", .intelligence), ("06b-ready-no-ai", .done),
             ("04-shortcut", .shortcut), ("05-login", .launchAtLogin), ("06-ready", .done),
             ("08-pidgy-account", .signIn), ("09-invite", .invite),
             ("10-phone", .telegramPhone), ("11-code", .telegramCode), ("12-password", .telegramPassword),
             ("13-sources-connected", .sources), ("14-telegram-qr", .sources), ("15-sources-busy", .sources)
         ]
-        // The live stage blurs the real desktop; offscreen we stand in a
-        // dark, soft wallpaper so the tiles and the light read the same.
-        let night = ZStack {
-            LinearGradient(colors: [Color(hex: 0x1A1D2A), Color(hex: 0x0B0C12)], startPoint: .top, endPoint: .bottom)
-            Circle().fill(Color(hex: 0x3A4466).opacity(0.55)).frame(width: 520).blur(radius: 120).offset(x: -260, y: -60)
-            Circle().fill(Color(hex: 0x2E5A57).opacity(0.35)).frame(width: 420).blur(radius: 120).offset(x: 320, y: 180)
-            Color.black.opacity(0.56)
-        }
         for size in [CGSize(width: 1512, height: 982), CGSize(width: 1000, height: 700)] {
             for (name, step) in stages {
                 let model = makeModel()
@@ -118,9 +111,24 @@ final class OnboardingRethinkTests: XCTestCase {
                 model.configurePreview(
                     step: step,
                     sources: [.telegram: connected ? .connected("Pratyush") : .available, .slack: .available,
-                              .gmail: name.hasSuffix("busy") ? .busy("In your browser…") : .available, .whatsapp: .available],
+                              .gmail: name.hasSuffix("busy") ? .busy("In your browser…") : .available, .whatsapp: .available,
+                              .agents: connected ? .connected("Claude Code") : .available],
                     detail: name.hasSuffix("qr") ? .telegramQR(link: "tg://login?token=preview-only") : nil
                 )
+                if name.hasSuffix("ai-ready") || name == "06-ready" {
+                    model.aiService.previewEngines([
+                        .claudeCode: LocalAgentStatus(kind: .claudeCode, binaryPath: "/usr/local/bin/claude", isSignedIn: true,
+                                                      accountLabel: "you@example.com · max", problem: nil),
+                        .codex: LocalAgentStatus(kind: .codex, binaryPath: "/usr/local/bin/codex", isSignedIn: true,
+                                                 accountLabel: "Logged in using ChatGPT", problem: nil),
+                    ], selected: .claudeCode)
+                } else if name.hasSuffix("ai-none") {
+                    model.aiService.previewEngines([
+                        .claudeCode: LocalAgentStatus(kind: .claudeCode, binaryPath: "/usr/local/bin/claude", isSignedIn: false,
+                                                      accountLabel: nil, problem: "Run `claude auth login`"),
+                        .codex: .missing(.codex),
+                    ], selected: nil)
+                }
                 let layout = OnboardingLayout(size: size)
                 let panel = VoicePanel()
                 panel.minX = layout.columnX
@@ -136,9 +144,10 @@ final class OnboardingRethinkTests: XCTestCase {
                 pigeon.opacity = 1
                 pigeon.shadow = 1
                 let view = ZStack(alignment: .topLeading) {
-                    night.frame(width: size.width, height: size.height)
-                    VoicePanelView(panel: panel, light: light)
-                    OnboardingCardView(model: model, layout: layout, light: light)
+                    OnboardingPhotoBackdrop(size: size)
+                    OnboardingSky(size: size, active: false)
+                    VoicePanelView(panel: panel, light: light, stage: size)
+                    OnboardingCardView(model: model, layout: layout, light: light, panel: panel)
                     PigeonSprite(pigeon: pigeon)
                 }
                 .frame(width: size.width, height: size.height)
@@ -167,10 +176,6 @@ final class OnboardingRethinkTests: XCTestCase {
         }
         let folder = URL(fileURLWithPath: directory, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let night = ZStack {
-            LinearGradient(colors: [Color(hex: 0x1A1D2A), Color(hex: 0x0B0C12)], startPoint: .top, endPoint: .bottom)
-            Color.black.opacity(0.56)
-        }
         let size = CGSize(width: 1512, height: 982)
         let layout = OnboardingLayout(size: size)
         for frame in ["f1-wordmark", "f2-replies", "f3-promises", "f4-digest"] {
@@ -217,8 +222,8 @@ final class OnboardingRethinkTests: XCTestCase {
                 film.cardsRevealed = 3
             }
             let view = ZStack(alignment: .topLeading) {
-                night.frame(width: size.width, height: size.height)
-                VoicePanelView(panel: panel, light: light)
+                OnboardingPhotoBackdrop(size: size)
+                VoicePanelView(panel: panel, light: light, stage: size)
                 OnboardingFilmView(film: film, pill: pill, layout: layout)
                 PigeonSprite(pigeon: pigeon)
             }
@@ -246,7 +251,7 @@ final class OnboardingRethinkTests: XCTestCase {
 
 @MainActor
 final class OnboardingHeroLayoutTests: XCTestCase {
-    private let sizes = [CGSize(width: 800, height: 600), CGSize(width: 1440, height: 900), CGSize(width: 2560, height: 1440)]
+    private let sizes = [CGSize(width: 1000, height: 700), CGSize(width: 1440, height: 900), CGSize(width: 2560, height: 1440)]
     private let steps: [(OnboardingStep, OnboardingConversationModel.SourceDetail?)] = [
         (.welcome, nil), (.signIn, nil), (.invite, nil), (.sources, nil),
         (.sources, .telegramQR(link: nil)), (.sources, .whatsAppQR),
@@ -280,10 +285,11 @@ final class OnboardingHeroLayoutTests: XCTestCase {
                         for cell in scene.cells where !cell.collapsed {
                             XCTAssertGreaterThanOrEqual(cell.frame.minX, 40, "\(label) \(cell.id) left")
                             XCTAssertLessThanOrEqual(cell.frame.maxX, size.width - 40, "\(label) \(cell.id) right")
-                            XCTAssertGreaterThanOrEqual(cell.frame.minY, layout.panelBottom + 20, "\(label) \(cell.id) top")
+                            XCTAssertGreaterThanOrEqual(cell.frame.minY, layout.controlsTop - 0.5, "\(label) \(cell.id) top")
                         }
-                        XCTAssertLessThanOrEqual(scene.contentBottom, size.height - 64, "\(label) bottom")
-                        XCTAssertLessThanOrEqual(scene.linkY, size.height - 56, "\(label) links")
+                        XCTAssertLessThanOrEqual(scene.contentBottom, layout.footerTop - 24, "\(label) bottom")
+                        XCTAssertLessThanOrEqual(scene.linkY, layout.footerTop - 12, "\(label) links")
+                        XCTAssertLessThanOrEqual(layout.panelBottom, size.height - 24, "\(label) window")
                     }
                 }
             }
@@ -296,7 +302,7 @@ final class OnboardingHeroLayoutTests: XCTestCase {
             XCTAssertEqual(layout.perch.y, layout.panelTop)
             XCTAssertGreaterThan(layout.perch.x, layout.center.x)
             XCTAssertLessThan(layout.perch.x, layout.columnMaxX - 40, "clear of the rounded corner")
-            XCTAssertGreaterThanOrEqual(layout.panelTop, 104, "room for the bird above the panel")
+            XCTAssertGreaterThanOrEqual(layout.panelTop, 104, "room for the bird above the window")
         }
     }
 
@@ -307,10 +313,10 @@ final class OnboardingHeroLayoutTests: XCTestCase {
             handoff.fromFilm = true
             let pill = HeroLayout.scene(handoff, layout: layout).cell("hero")
             XCTAssertEqual(pill?.kind, .launcher)
-            XCTAssertEqual(pill?.frame, CGRect(x: layout.columnX, y: layout.pillTop, width: layout.columnWidth, height: layout.pillHeight))
+            XCTAssertEqual(pill?.frame, CGRect(x: layout.innerX, y: layout.pillTop, width: layout.innerWidth, height: layout.pillHeight))
             let cta = HeroLayout.scene(HeroInputs(step: .welcome), layout: layout).cell("hero")
             XCTAssertEqual(cta?.frame.midX ?? 0, layout.center.x, accuracy: 0.5)
-            XCTAssertEqual(cta?.frame.minY ?? 0, layout.controlsTop, accuracy: 0.5)
+            XCTAssertEqual(cta?.frame.minY ?? 0, layout.splashControlsTop, accuracy: 0.5)
             XCTAssertTrue(cta?.isProminent ?? false)
         }
     }

@@ -35,6 +35,8 @@ struct HeroInputs: Equatable {
     var aiConfigured = false
     /// Claude Code / Codex as found on this Mac; drives the AI step's tiles.
     var engines: [LocalAgentKind: EngineTile] = [:]
+    /// "Claude Code · Max" for the confirmed engine.
+    var engineLabel: String?
     /// The film just handed over: the hero still has the launcher's shape.
     var fromFilm = false
     /// ⌘⇧T was pressed: the keycaps melt into the launcher.
@@ -91,11 +93,11 @@ struct HeroScene: Equatable {
 
 enum HeroLayout {
     /// Stable identities: the same five tiles rearranged on every step.
-    static let ids = ["hero", "c1", "c2", "c3", "c4"]
-    static let dropletSide: CGFloat = 104
-    static let dropletPitch: CGFloat = 136
+    static let ids = ["hero", "c1", "c2", "c3", "c4", "c5", "c6"]
+    static let dropletSide: CGFloat = 76
+    static let dropletPitch: CGFloat = 116
     /// Name + status under a droplet.
-    static let dropletLabels: CGFloat = 52
+    static let dropletLabels: CGFloat = 50
 
     static func sourceID(_ kind: HeroInputs.Source) -> String {
         switch kind {
@@ -103,24 +105,28 @@ enum HeroLayout {
         case .slack: return "c2"
         case .gmail: return "c3"
         case .whatsapp: return "c1"
+        case .x: return "c5"
+        case .agents: return "c6"
         }
     }
 
     static func scene(_ input: HeroInputs, layout: OnboardingLayout) -> HeroScene {
         let cx = layout.center.x
-        let top = layout.controlsTop
-        let column = layout.columnWidth
+        let top = layout.controlsTop(splash: input.step == .welcome || input.step == .done)
+        let column = layout.innerWidth
         var cells: [String: HeroCell] = [:]
-        var bottom = top + 56
+        var bottom = top + 48
         var linkY = top + 92
 
         func put(_ id: String, _ frame: CGRect, _ kind: HeroCell.Kind, radius: CGFloat, fill: HeroCell.Fill = .tile) {
             cells[id] = HeroCell(id: id, frame: frame, kind: kind, radius: radius, fill: fill)
         }
         func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect { CGRect(x: x, y: y, width: w, height: h) }
-        func cta(_ id: String, _ title: String, width: CGFloat = 248, y: CGFloat? = nil, symbol: String? = nil) {
-            put(id, rect(cx - width / 2, y ?? top, width, 52), .action(title: title, symbol: symbol, returnKey: true),
-                radius: 26, fill: .paper)
+        func cta(_ id: String, _ title: String, width: CGFloat? = nil, y: CGFloat? = nil, symbol: String? = nil) {
+            // Hugs its label: 26 in, the text, 16, the 32 pt badge, 8 out.
+            let width = width ?? max(150, CGFloat(title.count) * 8.4 + 82)
+            put(id, rect(cx - width / 2, y ?? top, width, 48), .action(title: title, symbol: symbol, returnKey: true),
+                radius: 24, fill: .paper)
         }
         func choice(_ id: String, _ title: String, symbol: String?, left: Bool, fill: HeroCell.Fill, width: CGFloat = 280) {
             put(id, rect(left ? cx - width - 8 : cx + 8, top, width, 60), .action(title: title, symbol: symbol, returnKey: false),
@@ -136,9 +142,9 @@ enum HeroLayout {
         switch input.step {
         case .welcome:
             if input.fromFilm {
-                put("hero", rect(layout.columnX, layout.pillTop, column, layout.pillHeight), .launcher, radius: 30)
+                put("hero", rect(layout.innerX, layout.pillTop, column, layout.pillHeight), .launcher, radius: 30)
             } else {
-                cta("hero", "Let's set up Pidgy")
+                cta("hero", "Let’s set up Pidgy")
             }
 
         case .signIn:
@@ -185,33 +191,36 @@ enum HeroLayout {
                 linkY = tile.maxY + 32
             } else if input.connectedCount > 0 {
                 let y = top + side + dropletLabels + (layout.isCompact ? 14 : 20)
-                put("c4", rect(cx - 110, y, 220, 52), .action(title: "Continue", symbol: nil, returnKey: true),
-                    radius: 26, fill: .paper)
-                bottom = y + 52
-                linkY = y + 52 + 26
+                put("c4", rect(cx - 90, y, 180, 48), .action(title: "Continue", symbol: nil, returnKey: true),
+                    radius: 24, fill: .paper)
+                bottom = y + 48
+                linkY = y + 48 + 26
             } else {
                 linkY = top + side + dropletLabels + 34
             }
 
         case .intelligence:
-            for (index, kind) in LocalAgentKind.allCases.enumerated() {
-                let tile = input.engines[kind] ?? .checking
-                choice(index == 0 ? "hero" : "c1", tile.title(for: kind), symbol: tile.symbol,
-                       left: index == 0, fill: tile == .inUse ? .paper : (tile == .ready ? .raised : .tile))
-            }
-            if input.aiConfigured {
-                put("c4", rect(cx - 110, top + 60 + 28, 220, 52), .action(title: "Continue", symbol: nil, returnKey: true),
-                    radius: 26, fill: .paper)
-                bottom = top + 60 + 28 + 52
+            if let current = input.engines.first(where: { $0.value == .inUse })?.key {
+                // Already answered: one quiet confirmation, then Continue.
+                let id = current == .claudeCode ? "hero" : "c1"
+                put(id, rect(cx - 150, top, 300, 60), .action(title: input.engineLabel ?? current.displayName, symbol: "checkmark.circle.fill", returnKey: false),
+                    radius: 18, fill: .raised)
+                cta("c4", "Continue", width: 180, y: top + 60 + 24)
+                bottom = top + 60 + 24 + 48
                 linkY = bottom + 30
             } else {
+                for (index, kind) in LocalAgentKind.allCases.enumerated() {
+                    let tile = input.engines[kind] ?? .checking
+                    choice(index == 0 ? "hero" : "c1", tile.title(for: kind), symbol: tile.symbol,
+                           left: index == 0, fill: tile == .ready ? .raised : .tile)
+                }
                 bottom = top + 60
                 linkY = top + 96
             }
 
         case .shortcut:
             if input.shortcutPressed {
-                put("hero", rect(layout.columnX, top, column, 60), .launcher, radius: 30)
+                put("hero", rect(layout.innerX, top, column, 60), .launcher, radius: 30)
                 bottom = top + 60
             } else {
                 let key: CGFloat = 112
@@ -229,7 +238,7 @@ enum HeroLayout {
             linkY = top + 104
 
         case .done:
-            cta("hero", "Open Pidgy", width: 220)
+            cta("hero", "Open Pidgy")
             if input.finishing {
                 // The button folds into the light under the panel.
                 cells["hero"]?.frame = rect(cx - 30, top + 14, 60, 24)
